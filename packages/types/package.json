@@ -1,0 +1,28 @@
+{
+  "name": "@nuevos/types",
+  "version": "1.0.0",
+  "private": true,
+  "sideEffects": false,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./agent/graph": "./src/agent/graph.ts"
+  },
+  "main": "./src/index.ts",
+  "scripts": {
+    "test": "vitest",
+    "test:coverage": "vitest --coverage --silent='passed-only'",
+    "test:update": "vitest -u"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "~2.4.0",
+    "ajv": "^8.20.0",
+    "@nuevos/model-bank": "workspace:*",
+    "type-fest": "^4.41.0",
+    "zustand": "5.0.4"
+  },
+  "peerDependencies": {
+    "react": "*",
+    "zod": "^4.4.3"
+  }
+}

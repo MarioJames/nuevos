@@ -1,0 +1,254 @@
+import { type ReasoningEffortLevel, ReasoningEffortLevelSchema } from '@nuevos/model-bank/aiModel';
+import { z } from 'zod';
+
+import type { SearchMode } from '../search';
+import type { TopicGroupMode } from '../topic';
+import type { UserMemoryEffort } from '../user/settings/memory';
+import type { RuntimeEnvConfig } from './agentConfig';
+
+export interface WorkingModel {
+  model: string;
+  provider: string;
+}
+
+export interface AgentMemoryChatConfig {
+  memory?: {
+    effort?: UserMemoryEffort;
+    enabled?: boolean;
+    toolPermission?: 'read-only' | 'read-write';
+  };
+}
+
+export interface AgentSelfIterationChatConfig {
+  selfIteration?: {
+    /**
+     * Legacy per-agent switch, kept so stored configs still parse. Ignored: Labs →
+     * Self-evolving (`preference.lab.enableSelfLearning`) is the only self-iteration control.
+     */
+    enabled?: boolean;
+  };
+}
+
+export interface NuevosAgentChatConfig extends AgentMemoryChatConfig, AgentSelfIterationChatConfig {
+  /**
+   * Disable context caching
+   */
+  disableContextCaching?: boolean;
+
+  /**
+   * Whether to enable adaptive thinking (Claude Opus 4.6)
+   */
+  enableAdaptiveThinking?: boolean;
+  /**
+   * Whether the agent runs in agent mode (full tool access) vs chat mode
+   * (only runtime-managed tools like KB / memory / web-browsing).
+   * Treat undefined as `true` — agent mode is the default.
+   */
+  enableAgentMode?: boolean;
+  /**
+   * Whether to auto-scroll during AI streaming output
+   * undefined = use global setting
+   */
+  enableAutoScrollOnStreaming?: boolean;
+  /**
+   * Enable history message compression threshold
+   * @deprecated Use enableContextCompression instead
+   */
+  enableCompressHistory?: boolean;
+  /**
+   * Enable context compression
+   * When enabled, old messages will be compressed into summaries when token threshold is reached
+   */
+  enableContextCompression?: boolean;
+  enableFollowUpChips?: boolean;
+  /**
+   * Enable historical message count
+   */
+  enableHistoryCount?: boolean;
+  enableMaxTokens?: boolean;
+  /**
+   * Whether to enable reasoning
+   */
+  enableReasoning?: boolean;
+  /**
+   * Custom reasoning effort level
+   */
+  enableReasoningEffort?: boolean;
+  /**
+   * Whether stale tool results (overwritten file reads, outdated browser
+   * snapshots, old command output) are replaced with short placeholders in the
+   * model context to save tokens.
+   * Treat undefined as `true` — trimming is the default.
+   */
+  enableStaleToolResultTrim?: boolean;
+  /**
+   * Whether to enable streaming output
+   */
+  enableStreaming?: boolean;
+  /**
+   * Number of historical messages
+   */
+  historyCount?: number;
+  /**
+   * Image aspect ratio for image generation models
+   */
+  imageAspectRatio?: string;
+  /**
+   * Image aspect ratio for Nano Banana 2 (supports extra-wide 1:4, 4:1, 1:8, 8:1)
+   */
+  imageAspectRatio2?: string;
+  /**
+   * Image resolution for image generation models
+   */
+  imageResolution?: '1K' | '2K' | '4K';
+  /**
+   * Image resolution for image generation models (with 512 support)
+   */
+  imageResolution2?: '512' | '1K' | '2K' | '4K';
+  inputTemplate?: string;
+
+  /**
+   * Whether to preserve and pass historical thinking content to the model
+   * (provider support required, e.g. Qwen preserve_thinking)
+   */
+  preserveThinking?: boolean;
+  reasoningBudgetToken?: number;
+  /**
+   * Reasoning budget token for models with 32k max (GLM-5/GLM-4.7)
+   */
+  reasoningBudgetToken32k?: number;
+  /**
+   * Reasoning budget token for models with 80k max (Qwen3 series)
+   */
+  reasoningBudgetToken80k?: number;
+  /**
+   * Explicit reasoning effort; only sub-agent overrides still read it from the
+   * agent config. Levels outside the model card's `reasoningEffort.levels` are
+   * not sent.
+   */
+  reasoningEffort?: ReasoningEffortLevel;
+  /**
+   * Selects the Responses API reasoning execution mode.
+   */
+  reasoningMode?: 'standard' | 'pro';
+  /**
+   * Runtime environment configuration (desktop only)
+   */
+  runtimeEnv?: RuntimeEnvConfig;
+  searchFCModel?: WorkingModel;
+
+  searchMode?: SearchMode;
+  /**
+   * Skill activate mode:
+   * - 'auto': Default tools (NuevosTools, Skills, SkillStore, etc.) are always active,
+   *   allowing AI to autonomously activate tools, run skills, and install new skills.
+   * - 'manual': Only user-selected tools/skills are active, giving precise control.
+   */
+  skillActivateMode?: 'auto' | 'manual';
+
+  /**
+   * Output text verbosity control
+   */
+  textVerbosity?: 'low' | 'medium' | 'high';
+
+  thinking?: 'disabled' | 'auto' | 'enabled';
+
+  thinkingBudget?: number;
+  /**
+   * Tool-resolution mode. When set it overrides the `enableAgentMode` derivation:
+   * - `agent`  full default toolset + plugins + always-on tools
+   * - `chat`   strict runtime-managed allow-list (KB / memory / web-browsing)
+   * - `custom` the toolset is EXACTLY the agent's declared plugins — nothing
+   *            auto-injected. For focused builtin sub-agents (e.g. the verifier).
+   */
+  toolMode?: 'agent' | 'chat' | 'custom';
+  /**
+   * Maximum length for tool execution result content (in characters)
+   * This prevents context overflow when sending tool results back to LLM
+   * @default 6000
+   */
+  toolResultMaxLength?: number;
+
+  /**
+   * Agent-specific topic list organization preference.
+   */
+  topicGroupMode?: TopicGroupMode;
+
+  urlContext?: boolean;
+
+  useModelBuiltinSearch?: boolean;
+}
+
+/**
+ * Zod schema for RuntimeEnvConfig
+ */
+export const RuntimeEnvConfigSchema = z.object({
+  workingDirectory: z.string().optional(),
+});
+
+export const MemoryChatConfigSchema = z.object({
+  memory: z
+    .object({
+      effort: z.enum(['low', 'medium', 'high']).optional(),
+      enabled: z.boolean().optional(),
+      toolPermission: z.enum(['read-only', 'read-write']).optional(),
+    })
+    .optional(),
+});
+
+export const SelfIterationChatConfigSchema = z.object({
+  selfIteration: z
+    .object({
+      enabled: z.boolean().optional(),
+    })
+    .optional(),
+});
+
+export const AgentChatConfigSchema = z
+  .object({
+    disableContextCaching: z.boolean().optional(),
+    enableAdaptiveThinking: z.boolean().optional(),
+    enableAgentMode: z.boolean().optional(),
+    toolMode: z.enum(['agent', 'chat', 'custom']).optional(),
+    enableAutoScrollOnStreaming: z.boolean().optional(),
+    enableCompressHistory: z.boolean().optional(),
+    enableContextCompression: z.boolean().optional(),
+    enableFollowUpChips: z.boolean().optional(),
+    enableHistoryCount: z.boolean().optional(),
+    enableMaxTokens: z.boolean().optional(),
+    enableReasoning: z.boolean().optional(),
+    enableReasoningEffort: z.boolean().optional(),
+    enableStreaming: z.boolean().optional(),
+    enableStaleToolResultTrim: z.boolean().optional(),
+    historyCount: z.number().optional(),
+    imageAspectRatio: z.string().optional(),
+    imageAspectRatio2: z.string().optional(),
+    imageResolution: z.enum(['1K', '2K', '4K']).optional(),
+    imageResolution2: z.enum(['512', '1K', '2K', '4K']).optional(),
+    runtimeEnv: RuntimeEnvConfigSchema.optional(),
+    preserveThinking: z.boolean().optional(),
+    reasoningBudgetToken: z.number().optional(),
+    reasoningBudgetToken32k: z.number().optional(),
+    reasoningBudgetToken80k: z.number().optional(),
+    reasoningEffort: ReasoningEffortLevelSchema.optional(),
+    reasoningMode: z.enum(['standard', 'pro']).optional(),
+    searchFCModel: z
+      .object({
+        model: z.string(),
+        provider: z.string(),
+      })
+      .optional(),
+    searchMode: z.enum(['off', 'on', 'auto']).optional(),
+    skillActivateMode: z.enum(['auto', 'manual']).optional(),
+    textVerbosity: z.enum(['low', 'medium', 'high']).optional(),
+    thinking: z.enum(['disabled', 'auto', 'enabled']).optional(),
+    thinkingBudget: z.number().optional(),
+    toolResultMaxLength: z.number().default(25000),
+    topicGroupMode: z
+      .enum(['byTime', 'byProject', 'flat', 'byStatus', 'byAgent', 'byDevice'])
+      .optional(),
+    urlContext: z.boolean().optional(),
+    useModelBuiltinSearch: z.boolean().optional(),
+  })
+  .merge(MemoryChatConfigSchema)
+  .merge(SelfIterationChatConfigSchema);

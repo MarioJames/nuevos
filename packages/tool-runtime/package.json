@@ -1,0 +1,17 @@
+{
+  "name": "@nuevos/tool-runtime",
+  "version": "1.0.0",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "main": "./src/index.ts",
+  "dependencies": {
+    "@nuevos/prompts": "workspace:*",
+    "@nuevos/utils": "workspace:*",
+    "path-browserify-esm": "*"
+  },
+  "devDependencies": {
+    "@nuevos/types": "workspace:*"
+  }
+}

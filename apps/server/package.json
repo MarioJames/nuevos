@@ -1,0 +1,32 @@
+{
+  "name": "@nuevos/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build --config viteHonoBuild.config.ts",
+    "dev": "vite-node --watch --config viteNodeServer.config.ts src/router-hono/dev.ts",
+    "start": "node dist/standalone.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@nuevos/agent-runtime": "workspace:*",
+    "@nuevos/builtin-tool-knowledge-base": "workspace:*",
+    "@nuevos/const": "workspace:*",
+    "@nuevos/context-engine": "workspace:*",
+    "@nuevos/conversation-flow": "workspace:*",
+    "@nuevos/database": "workspace:*",
+    "@nuevos/env": "workspace:*",
+    "@nuevos/fetch-sse": "workspace:*",
+    "@nuevos/file-loaders": "workspace:*",
+    "@nuevos/model-bank": "workspace:*",
+    "@nuevos/model-runtime": "workspace:*",
+    "@nuevos/observability-otel": "workspace:*",
+    "@nuevos/prompts": "workspace:*",
+    "@nuevos/ssrf-safe-fetch": "workspace:*",
+    "@nuevos/token-estimator": "workspace:*",
+    "@nuevos/tool-runtime": "workspace:*",
+    "@nuevos/types": "workspace:*",
+    "@nuevos/utils": "workspace:*"
+  }
+}

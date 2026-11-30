@@ -1,0 +1,33 @@
+{
+  "name": "@nuevos/const",
+  "version": "1.0.0",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts",
+    "./apiKeyScope": "./src/apiKeyScope.ts",
+    "./bot": "./src/bot.ts",
+    "./currency": "./src/currency.ts",
+    "./desktop": "./src/desktop.ts",
+    "./desktopGlobalShortcuts": "./src/desktopGlobalShortcuts.ts",
+    "./goal": "./src/goal.ts",
+    "./hotkeys": "./src/hotkeys.ts",
+    "./imageRef": "./src/imageRef.ts",
+    "./mcpApp": "./src/mcpApp.ts",
+    "./mediaRef": "./src/mediaRef.ts",
+    "./plugin": "./src/plugin.ts",
+    "./rbac": "./src/rbac.ts",
+    "./url": "./src/url.ts",
+    "./verify": "./src/verify.ts"
+  },
+  "main": "./src/index.ts",
+  "dependencies": {
+    "query-string": "^9.4.1",
+    "url-join": "^5.0.0"
+  },
+  "devDependencies": {
+    "@nuevos/types": "workspace:*"
+  },
+  "peerDependencies": {
+    "@icons-pack/react-simple-icons": "^13.15.1"
+  }
+}

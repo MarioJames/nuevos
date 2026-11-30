@@ -1,0 +1,808 @@
+// @vitest-environment node
+import {
+  NuevosAnthropicAI,
+  NuevosAzureOpenAI,
+  NuevosBedrockAI,
+  NuevosComfyUI,
+  NuevosDeepSeekAI,
+  NuevosGoogleAI,
+  NuevosGroq,
+  NuevosMinimaxAI,
+  NuevosMistralAI,
+  NuevosMoonshotAI,
+  NuevosOllamaAI,
+  NuevosOpenAI,
+  NuevosOpenRouterAI,
+  NuevosPerplexityAI,
+  NuevosQwenAI,
+  NuevosStepfunAI,
+  NuevosTogetherAI,
+  NuevosZeroOneAI,
+  NuevosZhipuAI,
+  ModelRuntime,
+} from '@nuevos/model-runtime';
+import { NuevosVertexAI } from '@nuevos/model-runtime/vertexai';
+import { ChatErrorType, type ClientSecretPayload } from '@nuevos/types';
+import { ModelProvider } from '@nuevos/model-bank';
+import { describe, expect, it, vi } from 'vitest';
+
+import {
+  buildPayloadFromKeyVaults,
+  initModelRuntimeWithUserPayload,
+} from './index';
+
+const getServerGlobalConfig = vi.hoisted(() => vi.fn());
+
+vi.mock('@/server/globalConfig', () => ({
+  getServerAiProviderConfig: async (provider: string) =>
+    (await getServerGlobalConfig()).aiProvider[provider],
+}));
+
+interface InspectableBedrockRuntime {
+  client: {
+    config: {
+      token?: () => Promise<{ token: string }>;
+    };
+  };
+  region: string;
+}
+
+// 模拟依赖项
+vi.mock('@/envs/llm', () => ({
+  getLLMConfig: vi.fn(() => ({
+    // 确保为每个provider提供必要的配置信息
+    OPENAI_API_KEY: 'test-openai-key',
+    GOOGLE_API_KEY: 'test-google-key',
+
+    AZURE_API_KEY: 'test-azure-key',
+    AZURE_ENDPOINT: 'https://test-azure.openai.azure.com',
+
+    ZHIPU_API_KEY: 'test.zhipu-key',
+    MOONSHOT_API_KEY: 'test-moonshot-key',
+    AWS_SECRET_ACCESS_KEY: 'test-aws-secret',
+    AWS_ACCESS_KEY_ID: 'test-aws-id',
+    AWS_REGION: 'test-aws-region',
+    AWS_SESSION_TOKEN: 'test-aws-session-token',
+    OLLAMA_PROXY_URL: 'https://test-ollama-url.local',
+    PERPLEXITY_API_KEY: 'test-perplexity-key',
+    DEEPSEEK_API_KEY: 'test-deepseek-key',
+    ANTHROPIC_API_KEY: 'test-anthropic-key',
+    MINIMAX_API_KEY: 'test-minimax-key',
+    MISTRAL_API_KEY: 'test-mistral-key',
+    OPENROUTER_API_KEY: 'test-openrouter-key',
+    TOGETHERAI_API_KEY: 'test-togetherai-key',
+    QINIU_API_KEY: 'test-qiniu-key',
+    QWEN_API_KEY: 'test-qwen-key',
+    STEPFUN_API_KEY: 'test-stepfun-key',
+  })),
+}));
+
+describe('initModelRuntimeWithUserPayload method', () => {
+  describe('should initialize with options correctly', () => {
+    it('OpenAI provider: with apikey and endpoint', async () => {
+      const jwtPayload: ClientSecretPayload = {
+        apiKey: 'user-openai-key',
+        baseURL: 'https://user-endpoint.test/v1',
+      };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.OpenAI, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosOpenAI);
+      expect(runtime['_runtime'].baseURL).toBe(jwtPayload.baseURL);
+    });
+
+    it('rejects an invalid user baseURL as a bad request before SDK initialization', () => {
+      let thrownError: unknown;
+
+      try {
+        initModelRuntimeWithUserPayload(ModelProvider.OpenAI, {
+          apiKey: 'user-openai-key',
+          baseURL: 'https://api.example.com /v1/chat/completions',
+        });
+      } catch (error) {
+        thrownError = error;
+      }
+
+      expect(thrownError).toEqual({
+        error: { message: 'Invalid provider baseURL' },
+        errorType: ChatErrorType.BadRequest,
+      });
+    });
+
+    it('Azure AI provider: with apikey, endpoint and apiversion', async () => {
+      const jwtPayload: ClientSecretPayload = {
+        apiKey: 'user-azure-key',
+        baseURL: 'https://user-azure.openai.azure.com',
+        azureApiVersion: '2024-06-01',
+      };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Azure, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosAzureOpenAI);
+      expect(runtime['_runtime'].baseURL).toBe('https://user-azure.openai.azure.com/openai/v1');
+    });
+
+    it('Custom provider should use runtimeProvider to init', async () => {
+      const jwtPayload: ClientSecretPayload = {
+        apiKey: 'user-azure-key',
+        azureApiVersion: '2024-06-01',
+        baseURL: 'https://user-azure.openai.azure.com',
+        runtimeProvider: ModelProvider.Azure,
+      };
+      const runtime = await initModelRuntimeWithUserPayload('custom-provider', jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosAzureOpenAI);
+      expect(runtime['_runtime'].baseURL).toBe('https://user-azure.openai.azure.com/openai/v1');
+    });
+
+    it('ZhiPu AI provider: with apikey', async () => {
+      const jwtPayload: ClientSecretPayload = { apiKey: 'zhipu.user-key' };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.ZhiPu, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosZhipuAI);
+    });
+
+    it('Google provider: with apikey', async () => {
+      const jwtPayload: ClientSecretPayload = { apiKey: 'user-google-key' };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Google, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosGoogleAI);
+    });
+
+    it('Moonshot AI provider: with apikey', async () => {
+      const jwtPayload: ClientSecretPayload = { apiKey: 'user-moonshot-key' };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Moonshot, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosMoonshotAI);
+    });
+
+    it('Qwen AI provider: with apikey and default endpoint', async () => {
+      const jwtPayload: ClientSecretPayload = { apiKey: 'user-qwen-key' };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Qwen, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosQwenAI);
+      expect(runtime['_runtime'].baseURL).toBe('https://dashscope.aliyuncs.com/compatible-mode/v1');
+    });
+
+    it('Vertex AI provider: with service account json', async () => {
+      const credentials = {
+        client_email: 'vertex@test-project.iam.gserviceaccount.com',
+        private_key: '-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----\n',
+        project_id: 'test-project',
+        type: 'service_account',
+      };
+      const payload: ClientSecretPayload = { apiKey: JSON.stringify(credentials) };
+      const initSpy = vi
+        .spyOn(NuevosVertexAI, 'initFromVertexAI')
+        .mockImplementation((options: any) => {
+          expect(options.project).toBe('test-project');
+          expect(options.googleAuthOptions?.credentials?.private_key).toContain('TEST');
+
+          return new NuevosGoogleAI({
+            apiKey: 'avoid-error',
+            client: {} as any,
+            isVertexAi: true,
+          });
+        });
+
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.VertexAI, payload);
+
+      expect(initSpy).toHaveBeenCalledTimes(1);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosGoogleAI);
+
+      initSpy.mockRestore();
+    });
+
+    it('Bedrock AI provider: with apikey, awsAccessKeyId, awsSecretAccessKey, awsRegion', async () => {
+      const jwtPayload: ClientSecretPayload = {
+        apiKey: 'user-bedrock-key',
+        awsAccessKeyId: 'user-aws-id',
+        awsSecretAccessKey: 'user-aws-secret',
+        awsRegion: 'user-aws-region',
+      };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Bedrock, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosBedrockAI);
+    });
+
+    it('Bedrock AI provider: with API key only', async () => {
+      const jwtPayload: ClientSecretPayload = {
+        apiKey: 'user-bedrock-api-key',
+        awsRegion: 'us-east-1',
+      };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Bedrock, jwtPayload);
+
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosBedrockAI);
+    });
+
+    it('Bedrock AI provider: picks one API key with server key selection', async () => {
+      const apiKey = 'user-bedrock-api-key-a,user-bedrock-api-key-b';
+      const jwtPayload: ClientSecretPayload = {
+        apiKey,
+        awsRegion: 'us-east-1',
+      };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Bedrock, jwtPayload);
+      const bedrockRuntime = runtime['_runtime'] as unknown as InspectableBedrockRuntime;
+      const token = await bedrockRuntime.client.config.token?.();
+
+      expect(apiKey.split(',')).toContain(token?.token);
+    });
+
+    it('Bedrock AI provider: with legacy AWS credentials only', async () => {
+      const jwtPayload: ClientSecretPayload = {
+        awsAccessKeyId: 'user-aws-id',
+        awsSecretAccessKey: 'user-aws-secret',
+        awsRegion: 'user-aws-region',
+      };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Bedrock, jwtPayload);
+
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosBedrockAI);
+    });
+
+    it('Bedrock AI provider: falls back to env credentials when only region is provided', async () => {
+      const jwtPayload: ClientSecretPayload = {
+        awsRegion: 'custom-aws-region',
+      };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Bedrock, jwtPayload);
+
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosBedrockAI);
+      expect((runtime['_runtime'] as unknown as InspectableBedrockRuntime).region).toBe(
+        'custom-aws-region',
+      );
+    });
+
+    it('Ollama provider: with endpoint', async () => {
+      const jwtPayload: ClientSecretPayload = { baseURL: 'http://user-ollama-url' };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Ollama, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosOllamaAI);
+      expect(runtime['_runtime']['baseURL']).toEqual(jwtPayload.baseURL);
+    });
+
+    it('Perplexity AI provider: with apikey', async () => {
+      const jwtPayload: ClientSecretPayload = { apiKey: 'user-perplexity-key' };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Perplexity, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosPerplexityAI);
+    });
+
+    it('Anthropic AI provider: with apikey', async () => {
+      const jwtPayload: ClientSecretPayload = { apiKey: 'user-anthropic-key' };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Anthropic, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosAnthropicAI);
+    });
+
+    it('Minimax AI provider: with apikey', async () => {
+      const jwtPayload: ClientSecretPayload = { apiKey: 'user-minimax-key' };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Minimax, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosMinimaxAI);
+    });
+
+    it('Mistral AI provider: with apikey', async () => {
+      const jwtPayload: ClientSecretPayload = { apiKey: 'user-mistral-key' };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Mistral, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosMistralAI);
+    });
+
+    it('OpenRouter AI provider: with apikey', async () => {
+      const jwtPayload: ClientSecretPayload = { apiKey: 'user-openrouter-key' };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.OpenRouter, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosOpenRouterAI);
+    });
+
+    it('DeepSeek AI provider: with apikey', async () => {
+      const jwtPayload: ClientSecretPayload = { apiKey: 'user-deepseek-key' };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.DeepSeek, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosDeepSeekAI);
+    });
+
+    it('Together AI provider: with apikey', async () => {
+      const jwtPayload: ClientSecretPayload = { apiKey: 'user-togetherai-key' };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.TogetherAI, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosTogetherAI);
+    });
+
+    it('ZeroOne AI provider: with apikey', async () => {
+      const jwtPayload = { apiKey: 'user-zeroone-key' };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.ZeroOne, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosZeroOneAI);
+    });
+
+    it('Groq AI provider: with apikey', async () => {
+      const jwtPayload = { apiKey: 'user-zeroone-key' };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Groq, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosGroq);
+    });
+
+    it('Stepfun AI provider: with apikey', async () => {
+      const jwtPayload = { apiKey: 'user-stepfun-key' };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Stepfun, jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosStepfunAI);
+    });
+
+    it('ComfyUI provider: with multiple auth types', async () => {
+      // Test basic auth
+      const basicAuthPayload: ClientSecretPayload = {
+        authType: 'basic',
+        username: 'test-user',
+        password: 'test-pass',
+        baseURL: 'http://localhost:8188',
+      };
+      let runtime = await initModelRuntimeWithUserPayload(ModelProvider.ComfyUI, basicAuthPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosComfyUI);
+      expect(runtime['_runtime'].baseURL).toBe(basicAuthPayload.baseURL);
+
+      // Test bearer auth
+      const bearerAuthPayload: ClientSecretPayload = {
+        authType: 'bearer',
+        apiKey: 'test-token',
+        baseURL: 'http://localhost:8188',
+      };
+      runtime = await initModelRuntimeWithUserPayload(ModelProvider.ComfyUI, bearerAuthPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosComfyUI);
+
+      // Test custom auth
+      const customAuthPayload: ClientSecretPayload = {
+        authType: 'custom',
+        customHeaders: { 'X-API-Key': 'secret123' },
+        baseURL: 'http://localhost:8188',
+      };
+      runtime = await initModelRuntimeWithUserPayload(ModelProvider.ComfyUI, customAuthPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosComfyUI);
+
+      // Test none auth
+      const noAuthPayload: ClientSecretPayload = {
+        authType: 'none',
+        baseURL: 'http://localhost:8188',
+      };
+      runtime = await initModelRuntimeWithUserPayload(ModelProvider.ComfyUI, noAuthPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosComfyUI);
+    });
+
+    it('Unknown Provider: with apikey and endpoint, should initialize to OpenAi', async () => {
+      const jwtPayload: ClientSecretPayload = {
+        apiKey: 'user-unknown-key',
+        baseURL: 'https://user-unknown-endpoint.test/v1',
+      };
+      const runtime = await initModelRuntimeWithUserPayload('unknown', jwtPayload);
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosOpenAI);
+      expect(runtime['_runtime'].baseURL).toBe(jwtPayload.baseURL);
+    });
+  });
+
+  describe('should initialize without some options', () => {
+    it('OpenAI provider: without apikey', async () => {
+      const jwtPayload: ClientSecretPayload = {};
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.OpenAI, jwtPayload);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosOpenAI);
+    });
+
+    it('Azure AI Provider: without apikey', async () => {
+      const jwtPayload: ClientSecretPayload = {
+        azureApiVersion: 'test-azure-api-version',
+      };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Azure, jwtPayload);
+
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosAzureOpenAI);
+    });
+
+    it('ZhiPu AI provider: without apikey', async () => {
+      const jwtPayload: ClientSecretPayload = {};
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.ZhiPu, jwtPayload);
+
+      // 假设 NuevosZhipuAI 是 ZhiPu 提供者的实现类
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosZhipuAI);
+    });
+
+    it('Google provider: without apikey', async () => {
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Google, {});
+
+      // 假设 NuevosGoogleAI 是 Google 提供者的实现类
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosGoogleAI);
+    });
+
+    it('Moonshot AI provider: without apikey', async () => {
+      const jwtPayload: ClientSecretPayload = {};
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Moonshot, jwtPayload);
+
+      // 假设 NuevosMoonshotAI 是 Moonshot 提供者的实现类
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosMoonshotAI);
+    });
+
+    it('Qwen AI provider: without apikey', async () => {
+      const jwtPayload: ClientSecretPayload = {};
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Qwen, jwtPayload);
+
+      // 假设 NuevosQwenAI 是 Qwen 提供者的实现类
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosQwenAI);
+    });
+
+    it('Bedrock AI provider: without apikey', async () => {
+      const jwtPayload = {};
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Bedrock, jwtPayload);
+
+      // 假设 NuevosBedrockAI 是 Bedrock 提供者的实现类
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosBedrockAI);
+    });
+
+    it('Ollama provider: without endpoint', async () => {
+      const jwtPayload = {};
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Ollama, jwtPayload);
+
+      // 假设 NuevosOllamaAI 是 Ollama 提供者的实现类
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosOllamaAI);
+    });
+
+    it('Perplexity AI provider: without apikey', async () => {
+      const jwtPayload = {};
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Perplexity, jwtPayload);
+
+      // 假设 NuevosPerplexityAI 是 Perplexity 提供者的实现类
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosPerplexityAI);
+    });
+
+    it('Anthropic AI provider: without apikey', async () => {
+      const jwtPayload = {};
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Anthropic, jwtPayload);
+
+      // 假设 NuevosAnthropicAI 是 Anthropic 提供者的实现类
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosAnthropicAI);
+    });
+
+    it('Minimax AI provider: without apikey', async () => {
+      const jwtPayload = {};
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Minimax, jwtPayload);
+
+      // 假设 NuevosMistralAI 是 Mistral 提供者的实现类
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosMinimaxAI);
+    });
+
+    it('Mistral AI provider: without apikey', async () => {
+      const jwtPayload = {};
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Mistral, jwtPayload);
+
+      // 假设 NuevosMistralAI 是 Mistral 提供者的实现类
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosMistralAI);
+    });
+
+    it('OpenRouter AI provider: without apikey', async () => {
+      const jwtPayload = {};
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.OpenRouter, jwtPayload);
+
+      // 假设 NuevosOpenRouterAI 是 OpenRouter 提供者的实现类
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosOpenRouterAI);
+    });
+
+    it('DeepSeek AI provider: without apikey', async () => {
+      const jwtPayload = {};
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.DeepSeek, jwtPayload);
+
+      // 假设 NuevosDeepSeekAI 是 DeepSeek 提供者的实现类
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosDeepSeekAI);
+    });
+
+    it('Stepfun AI provider: without apikey', async () => {
+      const jwtPayload = {};
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Stepfun, jwtPayload);
+
+      // 假设 NuevosDeepSeekAI 是 DeepSeek 提供者的实现类
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosStepfunAI);
+    });
+
+    it('Together AI provider: without apikey', async () => {
+      const jwtPayload = {};
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.TogetherAI, jwtPayload);
+
+      // 假设 NuevosTogetherAI 是 TogetherAI 提供者的实现类
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosTogetherAI);
+    });
+
+    it('OpenAI provider: without apikey with OPENAI_PROXY_URL', async () => {
+      process.env.OPENAI_PROXY_URL = 'https://proxy.example.com/v1';
+
+      const jwtPayload: ClientSecretPayload = {};
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.OpenAI, jwtPayload);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosOpenAI);
+      // 应返回 OPENAI_PROXY_URL
+      expect(runtime['_runtime'].baseURL).toBe('https://proxy.example.com/v1');
+    });
+
+    it('Qwen AI provider: without apiKey and endpoint with OPENAI_PROXY_URL', async () => {
+      process.env.OPENAI_PROXY_URL = 'https://proxy.example.com/v1';
+
+      const jwtPayload: ClientSecretPayload = {};
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.Qwen, jwtPayload);
+
+      // 假设 NuevosQwenAI 是 Qwen 提供者的实现类
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosQwenAI);
+      // endpoint 不存在，应返回 DEFAULT_BASE_URL
+      expect(runtime['_runtime'].baseURL).toBe('https://dashscope.aliyuncs.com/compatible-mode/v1');
+    });
+
+    it('ComfyUI provider: without user payload (using environment variables)', async () => {
+      const jwtPayload: ClientSecretPayload = {};
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.ComfyUI, jwtPayload);
+
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosComfyUI);
+      // Should use environment variable defaults
+      expect(runtime['_runtime'].baseURL).toBe('http://127.0.0.1:8000');
+    });
+
+    it('ComfyUI provider: partial payload (mixed with env vars)', async () => {
+      const jwtPayload: ClientSecretPayload = {
+        baseURL: 'http://custom-comfyui:8188',
+        // authType, username, password will come from env vars
+      };
+      const runtime = await initModelRuntimeWithUserPayload(ModelProvider.ComfyUI, jwtPayload);
+
+      expect(runtime).toBeInstanceOf(ModelRuntime);
+      expect(runtime['_runtime']).toBeInstanceOf(NuevosComfyUI);
+      expect(runtime['_runtime'].baseURL).toBe('http://custom-comfyui:8188');
+    });
+
+    it('Unknown Provider: requires user credentials', () => {
+      expect(() => initModelRuntimeWithUserPayload('unknown', {})).toThrow();
+    });
+  });
+});
+
+/**
+ * Test cases for buildPayloadFromKeyVaults function
+ * This function builds ClientSecretPayload based on runtimeProvider (sdkType)
+ * to ensure provider-specific fields are correctly forwarded
+ */
+describe('buildPayloadFromKeyVaults', () => {
+  describe('should build payload with correct fields based on runtimeProvider', () => {
+    it('OpenAI compatible: returns apiKey, baseURL and runtimeProvider', () => {
+      const keyVaults = {
+        apiKey: 'test-api-key',
+        baseURL: 'https://custom-endpoint.com/v1',
+      };
+      const payload = buildPayloadFromKeyVaults(keyVaults, ModelProvider.OpenAI);
+
+      expect(payload).toEqual({
+        apiKey: 'test-api-key',
+        baseURL: 'https://custom-endpoint.com/v1',
+        runtimeProvider: ModelProvider.OpenAI,
+      });
+    });
+
+    it('ChatGPT: returns the OAuth access token and account id', () => {
+      const keyVaults = {
+        oauthAccessToken: 'oauth-access-token',
+        oauthAccountId: 'chatgpt-account-id',
+      };
+      const payload = buildPayloadFromKeyVaults(keyVaults, ModelProvider.ChatGPT);
+
+      expect(payload).toEqual({
+        apiKey: 'oauth-access-token',
+        chatgptAccountId: 'chatgpt-account-id',
+        runtimeProvider: ModelProvider.ChatGPT,
+      });
+    });
+
+    it('Azure: returns apiKey, baseURL and runtimeProvider', () => {
+      const keyVaults = {
+        apiKey: 'azure-api-key',
+        baseURL: 'https://my-azure.openai.azure.com',
+        apiVersion: '2024-06-01',
+        endpoint: 'https://fallback-endpoint.com',
+      };
+      const payload = buildPayloadFromKeyVaults(keyVaults, ModelProvider.Azure);
+
+      expect(payload).toEqual({
+        apiKey: 'azure-api-key',
+        baseURL: 'https://my-azure.openai.azure.com',
+        runtimeProvider: ModelProvider.Azure,
+      });
+    });
+
+    it('Azure: uses endpoint as fallback when baseURL is not provided', () => {
+      const keyVaults = {
+        apiKey: 'azure-api-key',
+        endpoint: 'https://fallback-endpoint.com',
+        apiVersion: '2024-06-01',
+      };
+      const payload = buildPayloadFromKeyVaults(keyVaults, ModelProvider.Azure);
+
+      expect(payload.baseURL).toBe('https://fallback-endpoint.com');
+    });
+
+    it('Cloudflare: returns apiKey, cloudflareBaseURLOrAccountID and runtimeProvider', () => {
+      const keyVaults = {
+        apiKey: 'cloudflare-api-key',
+        baseURLOrAccountID: 'my-account-id',
+      };
+      const payload = buildPayloadFromKeyVaults(keyVaults, ModelProvider.Cloudflare);
+
+      expect(payload).toEqual({
+        apiKey: 'cloudflare-api-key',
+        cloudflareBaseURLOrAccountID: 'my-account-id',
+        runtimeProvider: ModelProvider.Cloudflare,
+      });
+    });
+
+    it('Bedrock: returns AWS credentials and runtimeProvider', () => {
+      const keyVaults = {
+        accessKeyId: 'aws-access-key',
+        secretAccessKey: 'aws-secret-key',
+        region: 'us-east-1',
+        sessionToken: 'session-token',
+      };
+      const payload = buildPayloadFromKeyVaults(keyVaults, ModelProvider.Bedrock);
+
+      expect(payload).toEqual({
+        apiKey: undefined,
+        awsAccessKeyId: 'aws-access-key',
+        awsRegion: 'us-east-1',
+        awsSecretAccessKey: 'aws-secret-key',
+        awsSessionToken: 'session-token',
+        runtimeProvider: ModelProvider.Bedrock,
+      });
+    });
+
+    it('Bedrock: returns API key and runtimeProvider', () => {
+      const keyVaults = {
+        apiKey: 'bedrock-api-key',
+        region: 'us-east-1',
+      };
+      const payload = buildPayloadFromKeyVaults(keyVaults, ModelProvider.Bedrock);
+
+      expect(payload).toEqual({
+        apiKey: 'bedrock-api-key',
+        awsAccessKeyId: undefined,
+        awsRegion: 'us-east-1',
+        awsSecretAccessKey: undefined,
+        awsSessionToken: undefined,
+        runtimeProvider: ModelProvider.Bedrock,
+      });
+    });
+
+    it('Ollama: returns baseURL and runtimeProvider', () => {
+      const keyVaults = {
+        baseURL: 'http://localhost:11434',
+      };
+      const payload = buildPayloadFromKeyVaults(keyVaults, ModelProvider.Ollama);
+
+      expect(payload).toEqual({
+        baseURL: 'http://localhost:11434',
+        runtimeProvider: ModelProvider.Ollama,
+      });
+    });
+
+    it('VertexAI: returns apiKey, baseURL, vertexAIRegion and runtimeProvider', () => {
+      const keyVaults = {
+        apiKey: 'vertex-credentials-json',
+        baseURL: 'https://vertex-endpoint.com',
+        region: 'us-central1',
+      };
+      const payload = buildPayloadFromKeyVaults(keyVaults, ModelProvider.VertexAI);
+
+      expect(payload).toEqual({
+        apiKey: 'vertex-credentials-json',
+        baseURL: 'https://vertex-endpoint.com',
+        runtimeProvider: ModelProvider.VertexAI,
+        vertexAIRegion: 'us-central1',
+      });
+    });
+
+    it('ComfyUI: returns all auth fields and runtimeProvider', () => {
+      const keyVaults = {
+        apiKey: 'comfyui-api-key',
+        authType: 'bearer',
+        baseURL: 'http://localhost:8188',
+        customHeaders: { 'X-Custom': 'header' },
+        password: 'pass',
+        username: 'user',
+      } as const;
+      const payload = buildPayloadFromKeyVaults(keyVaults, ModelProvider.ComfyUI);
+
+      expect(payload).toEqual({
+        apiKey: 'comfyui-api-key',
+        authType: 'bearer',
+        baseURL: 'http://localhost:8188',
+        customHeaders: { 'X-Custom': 'header' },
+        password: 'pass',
+        runtimeProvider: ModelProvider.ComfyUI,
+        username: 'user',
+      });
+    });
+
+    it('Unknown provider: falls back to default with apiKey, baseURL and runtimeProvider', () => {
+      const keyVaults = {
+        apiKey: 'unknown-api-key',
+        baseURL: 'https://unknown-endpoint.com',
+      };
+      const payload = buildPayloadFromKeyVaults(keyVaults, 'unknown-provider');
+
+      expect(payload).toEqual({
+        apiKey: 'unknown-api-key',
+        baseURL: 'https://unknown-endpoint.com',
+        runtimeProvider: 'unknown-provider',
+      });
+    });
+  });
+
+  describe('custom provider with sdkType should include provider-specific fields', () => {
+    it('custom provider with Azure sdkType keeps apiKey and baseURL only', () => {
+      const keyVaults = {
+        apiKey: 'custom-azure-key',
+        baseURL: 'https://custom-azure.openai.azure.com',
+        apiVersion: '2024-06-01',
+      };
+      // Simulates a custom provider where runtimeProvider is resolved to 'azure'
+      const payload = buildPayloadFromKeyVaults(keyVaults, ModelProvider.Azure);
+
+      expect(payload.apiKey).toBe('custom-azure-key');
+      expect(payload.baseURL).toBe('https://custom-azure.openai.azure.com');
+      expect(payload.runtimeProvider).toBe(ModelProvider.Azure);
+    });
+
+    it('custom provider with Cloudflare sdkType includes cloudflareBaseURLOrAccountID', () => {
+      const keyVaults = {
+        apiKey: 'custom-cloudflare-key',
+        baseURLOrAccountID: 'custom-account-id',
+      };
+      // Simulates a custom provider where runtimeProvider is resolved to 'cloudflare'
+      const payload = buildPayloadFromKeyVaults(keyVaults, ModelProvider.Cloudflare);
+
+      expect(payload.cloudflareBaseURLOrAccountID).toBe('custom-account-id');
+      expect(payload.runtimeProvider).toBe(ModelProvider.Cloudflare);
+    });
+
+    it('custom provider with Bedrock sdkType includes AWS credentials', () => {
+      const keyVaults = {
+        accessKeyId: 'custom-aws-id',
+        secretAccessKey: 'custom-aws-secret',
+        region: 'eu-west-1',
+      };
+      // Simulates a custom provider where runtimeProvider is resolved to 'bedrock'
+      const payload = buildPayloadFromKeyVaults(keyVaults, ModelProvider.Bedrock);
+
+      expect(payload.awsAccessKeyId).toBe('custom-aws-id');
+      expect(payload.awsSecretAccessKey).toBe('custom-aws-secret');
+      expect(payload.awsRegion).toBe('eu-west-1');
+      expect(payload.runtimeProvider).toBe(ModelProvider.Bedrock);
+    });
+
+    it('custom provider with Ollama sdkType includes baseURL', () => {
+      const keyVaults = {
+        baseURL: 'http://custom-ollama:11434',
+      };
+      // Simulates a custom provider where runtimeProvider is resolved to 'ollama'
+      const payload = buildPayloadFromKeyVaults(keyVaults, ModelProvider.Ollama);
+
+      expect(payload.baseURL).toBe('http://custom-ollama:11434');
+      expect(payload.runtimeProvider).toBe(ModelProvider.Ollama);
+    });
+
+    it('custom provider with VertexAI sdkType includes vertexAIRegion', () => {
+      const keyVaults = {
+        apiKey: 'custom-vertex-creds',
+        region: 'asia-northeast1',
+      };
+      // Simulates a custom provider where runtimeProvider is resolved to 'vertexai'
+      const payload = buildPayloadFromKeyVaults(keyVaults, ModelProvider.VertexAI);
+
+      expect(payload.vertexAIRegion).toBe('asia-northeast1');
+      expect(payload.runtimeProvider).toBe(ModelProvider.VertexAI);
+    });
+  });
+});
