@@ -1,0 +1,6 @@
+{
+  "pages": [
+    { "view": "Editor", "path": "/new", "needs": "read" },
+    { "view": "Editor", "path": "/:id", "needs": "read" }
+  ]
+}
