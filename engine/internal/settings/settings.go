@@ -1,0 +1,82 @@
+// Package settings reads the section "runs" of the configuration.
+package settings
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/MarioJames/nuevos/engine/internal/llm"
+	"github.com/MarioJames/nuevos/engine/internal/llm/anthropic"
+	"github.com/MarioJames/nuevos/engine/internal/llm/responses"
+	"github.com/MarioJames/nuevos/platform/config"
+)
+
+var protocols = map[string]llm.Protocol{
+	"":                 llm.Chat{},
+	"openai-chat":      llm.Chat{},
+	"openai-responses": responses.Responses{},
+	"anthropic":        anthropic.Messages{},
+}
+
+// Runtime is the section "runs" with every reference resolved.
+type Runtime struct {
+	Models  map[string]llm.Model
+	Default string // the model of a run that names none
+}
+
+func Load(section json.RawMessage) (Runtime, error) {
+	var file struct {
+		DefaultModel string `json:"default_model"`
+		Models       map[string]struct {
+			Protocol        string `json:"protocol"`
+			BaseURL         string `json:"base_url"`
+			APIKeyEnv       string `json:"api_key_env"`
+			Model           string `json:"model"`
+			ContextWindow   int64  `json:"context_window"`
+			MaxOutputTokens int64  `json:"max_output_tokens"`
+			Images          bool   `json:"images"`
+		} `json:"models"`
+	}
+	if err := config.Read(section, &file); err != nil {
+		return Runtime{}, err
+	}
+	var errs []error
+	check := func(where string, err error) {
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", where, err))
+		}
+	}
+	out := Runtime{Models: map[string]llm.Model{}}
+	if len(file.Models) == 0 {
+		check("models", errors.New("at least one model is required"))
+	}
+	for name, m := range file.Models {
+		where := fmt.Sprintf("model %q", name)
+		protocol, ok := protocols[m.Protocol]
+		if !ok {
+			check(where, fmt.Errorf("unknown protocol %q", m.Protocol))
+		}
+		if m.ContextWindow < 0 || m.MaxOutputTokens < 0 {
+			check(where, errors.New("context_window and max_output_tokens must not be negative"))
+		}
+		key, err := config.Secret(m.APIKeyEnv)
+		check(where, err)
+		check(where, config.HTTPURL(m.BaseURL))
+		if m.Model == "" {
+			m.Model = name
+		}
+		out.Models[name] = llm.Model{
+			Protocol: protocol, BaseURL: m.BaseURL, APIKey: key, Name: m.Model,
+			ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxOutputTokens, Images: m.Images,
+		}
+	}
+	if out.Default = file.DefaultModel; out.Default == "" && len(out.Models) > 0 {
+		out.Default = slices.Min(slices.Collect(maps.Keys(out.Models)))
+	} else if _, ok := out.Models[out.Default]; !ok {
+		check("default_model", fmt.Errorf("there is no model %q", out.Default))
+	}
+	return out, errors.Join(errs...)
+}

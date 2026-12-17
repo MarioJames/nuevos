@@ -1,0 +1,231 @@
+package run
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"net/http"
+	"runtime/debug"
+	"strconv"
+	"time"
+
+	"github.com/MarioJames/nuevos/engine/internal/llm"
+	"github.com/MarioJames/nuevos/engine/internal/store"
+)
+
+var (
+	retryDelays   = []time.Duration{time.Second, 4 * time.Second, 15 * time.Second}
+	maxRetryAfter = time.Minute
+)
+
+// storePatience is how long a finished step waits for a database outage.
+const storePatience = 2 * time.Minute
+
+// errStore marks a step that could not be stored. Nothing more may be written:
+// the lease runs out and the run continues from its stored state.
+var errStore = errors.New("could not store the step")
+
+func (e *Engine) loop(ctx context.Context, w *worker, s *session, resumed bool) {
+	defer func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.working[s.id] == w {
+			delete(e.working, s.id)
+		}
+	}()
+	err := e.work(ctx, s, resumed)
+	if err == nil {
+		return // stored as waiting or settled; s may already belong to the next loop
+	}
+
+	cause := context.Cause(ctx)
+	leaving := errors.Is(err, errStore) || errors.Is(err, store.ErrConflict) || errors.Is(cause, errHandover)
+	if !leaving {
+		end := StatusData{Status: Cancelled}
+		if !errors.Is(cause, errCancelled) {
+			end = StatusData{Failed, describe(err)}
+			slog.Warn("run failed", "run", s.id, "code", end.Error.Code, "error", err)
+		}
+		if err = e.advance(e.ctx, s, s.closing(end)); err == nil {
+			return
+		}
+	}
+	slog.Warn("run left this instance", "run", s.id, "error", err, "cause", cause)
+	e.forget(s)
+	// Streams opened here go on from the stored events. Text of the lost step is void.
+	e.publishLive(s.id, retryEvent, map[string]int{"attempt": 1})
+}
+
+// failure ends a run with a specific code.
+type failure struct{ data Error }
+
+func (f *failure) Error() string { return f.data.Message }
+
+func describe(err error) *Error {
+	if f, ok := errors.AsType[*failure](err); ok {
+		return &f.data
+	}
+	if _, ok := errors.AsType[*llm.StatusError](err); ok {
+		return &Error{"model_http_error", err.Error()}
+	}
+	return &Error{"model_error", err.Error()}
+}
+
+// work runs turns until the run settles, waits for the caller or fails.
+func (e *Engine) work(ctx context.Context, s *session, resumed bool) (err error) {
+	defer func() { // one broken run must not take the process down
+		if p := recover(); p != nil {
+			slog.Error("run panicked", "run", s.id, "panic", p, "stack", string(debug.Stack()))
+			err = &failure{Error{"internal", "internal error"}}
+		}
+	}()
+	for ; ; resumed = false {
+		if err := e.runServerTools(ctx, s, resumed); err != nil {
+			return err
+		}
+		if len(s.pending) > 0 { // only calls that need the caller are left
+			return e.advance(ctx, s, step{drafts: []draft{{StatusEvent, StatusData{Status: Waiting}}}, status: Waiting})
+		}
+		if s.queued > 0 {
+			if err := e.advance(ctx, s, step{status: Running, inbox: true}); err != nil {
+				return err
+			}
+		}
+		if err := e.compact(ctx, s); err != nil {
+			return err
+		}
+		if status, err := e.turn(ctx, s); err != nil || status != Running {
+			return err
+		}
+	}
+}
+
+// turn calls the model once, stores the answer and returns the new status.
+// Unless that is Running, the caller must not touch s any more.
+func (e *Engine) turn(ctx context.Context, s *session) (Status, error) {
+	start := time.Now()
+	// The last allowed turn has to answer instead of calling tools again.
+	last := s.turns+1 >= s.cfg.MaxTurns
+	reply, err := e.call(ctx, s, llm.Request{
+		System: s.cfg.System, Messages: s.messages(len(s.history)), Tools: s.tools, NoTools: last,
+	}, func(text string) {
+		if e.hub.watched(s.id) {
+			e.publishLive(s.id, deltaEvent, map[string]string{"text": text})
+		}
+	})
+	if err != nil {
+		return "", err
+	}
+	used := usage(reply)
+	drafts := []draft{{assistantEvent, assistantData{
+		Message:      llm.Message{Content: reply.Content, ToolCalls: reply.ToolCalls, Replay: reply.Replay},
+		FinishReason: reply.FinishReason, Usage: used, DurationMS: time.Since(start).Milliseconds(),
+	}}}
+	server, caller := 0, 0
+	for _, c := range reply.ToolCalls {
+		why := s.rejectCall(c)
+		if last {
+			why = "Error: the turn limit was reached, so the tool did not run."
+		}
+		switch {
+		case why != "":
+			drafts = append(drafts, toolResult(c.ID, why))
+		case s.cfg.need(c) == nothing:
+			server++
+		default:
+			caller++
+		}
+	}
+	next := StatusData{Status: Running}
+	switch {
+	case len(reply.ToolCalls) == 0:
+		next.Status = Completed
+	case last:
+		next = StatusData{Failed, &Error{"max_turns", "the model kept calling tools on the last allowed turn"}}
+	case server == 0 && caller > 0:
+		next.Status = Waiting
+	}
+	if next.Status != Running {
+		drafts = append(drafts, draft{StatusEvent, next})
+	}
+	err = e.advance(ctx, s, step{drafts: drafts, status: next.Status, used: used})
+	if errors.Is(err, store.ErrQueued) { // the person wrote something in the meantime, so the run goes on
+		return Running, e.advance(ctx, s, step{drafts: drafts[:len(drafts)-1], status: Running, used: used, inbox: true})
+	}
+	return next.Status, err
+}
+
+func usage(r llm.Reply) store.Usage {
+	return store.Usage{InputTokens: r.Usage.Input, CachedTokens: r.Usage.Cached, OutputTokens: r.Usage.Output}
+}
+
+// advance commits a step of the loop and rides out short database outages,
+// because the model answer or the tool effect behind it cannot be had again.
+// The first try ignores ctx: the step is done and should be kept.
+func (e *Engine) advance(ctx context.Context, s *session, st step) error {
+	for start := time.Now(); ; {
+		s.mu.Lock()
+		err := e.commit(ctx, s, st)
+		s.mu.Unlock()
+		if err == nil || errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrQueued) {
+			return err
+		}
+		if time.Since(start) > storePatience {
+			return fmt.Errorf("%w: %w", errStore, err)
+		}
+		slog.Warn("storing a step failed, trying again", "run", s.id, "error", err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// call streams one model request and repeats it after temporary failures.
+func (e *Engine) call(ctx context.Context, s *session, r llm.Request, onText func(string)) (llm.Reply, error) {
+	for attempt := 0; ; attempt++ {
+		reply, err := e.llm.Stream(ctx, e.Models[s.cfg.Model], r, onText)
+		if err == nil || ctx.Err() != nil || attempt == len(retryDelays) {
+			return reply, err
+		}
+		delay, ok := retryDelay(err, attempt)
+		if !ok {
+			return reply, err
+		}
+		slog.Warn("model call failed, trying again", "run", s.id, "attempt", attempt+1, "delay", delay, "error", err)
+		e.publishLive(s.id, retryEvent, map[string]int{"attempt": attempt + 1})
+		select {
+		case <-ctx.Done():
+			return llm.Reply{}, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+// retryDelay reports whether a failure may go away. Everything but a clear
+// refusal may: network errors, cut streams and overload reported mid-stream.
+func retryDelay(err error, attempt int) (time.Duration, bool) {
+	delay := retryDelays[attempt]
+	delay += rand.N(delay / 2)
+	status, ok := errors.AsType[*llm.StatusError](err)
+	if !ok {
+		return delay, true
+	}
+	if status.Code != http.StatusTooManyRequests && status.Code != http.StatusRequestTimeout && status.Code < 500 {
+		return 0, false
+	}
+	if sec, err := strconv.Atoi(status.RetryAfter); err == nil {
+		wait := time.Duration(sec) * time.Second
+		return max(delay, wait), wait <= maxRetryAfter
+	}
+	return delay, true
+}
+
+func (e *Engine) publishLive(id, typ string, v any) {
+	b, _ := json.Marshal(v)
+	e.hub.publish(id, store.Event{Type: typ, Data: b})
+}

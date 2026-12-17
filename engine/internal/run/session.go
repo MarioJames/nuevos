@@ -1,0 +1,327 @@
+package run
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/MarioJames/nuevos/engine/internal/llm"
+	"github.com/MarioJames/nuevos/engine/internal/store"
+	"github.com/MarioJames/nuevos/module"
+	"github.com/MarioJames/nuevos/server"
+)
+
+type Status string
+
+const (
+	Running   Status = "running"
+	Waiting   Status = "waiting" // for tool results from the caller
+	Completed Status = "completed"
+	Failed    Status = "failed"
+	Cancelled Status = "cancelled"
+)
+
+// Settled reports whether the run stays idle until it gets a new message.
+func (s Status) Settled() bool { return s == Completed || s == Failed || s == Cancelled }
+
+// Durable event types. Message events are named after the message role.
+const (
+	userEvent      = "user"
+	assistantEvent = "assistant"
+	toolEvent      = "tool"
+	approvalEvent  = "approval"
+	laterEvent     = "later" // a server tool will deliver its result through Input
+	compactEvent   = "compact"
+	StatusEvent    = "status"
+)
+
+// Live event types. They have no sequence number and are not stored.
+const (
+	deltaEvent = "delta" // streamed text
+	retryEvent = "retry" // the text streamed since the last stored event is void
+)
+
+// Config is fixed when the run is created, so its prompt prefix never changes.
+type Config struct {
+	By          server.Identity            `json:"by"` // tools act with the rights of this person
+	Agent       string                     `json:"agent,omitempty"`
+	Model       string                     `json:"model"`
+	System      string                     `json:"system,omitempty"`
+	Tools       []llm.Tool                 `json:"tools,omitempty"`        // executed by the caller
+	ServerTools []ServerTool               `json:"server_tools,omitempty"` // executed here
+	Grants      map[string]json.RawMessage `json:"grants,omitempty"`       // per toolset
+	MaxTurns    int                        `json:"max_turns"`
+	Approve     string                     `json:"approve,omitempty"` // as asked for, the tools say which
+}
+
+type ServerTool struct {
+	llm.Tool
+	Set        string `json:"set"`             // the toolset that runs it
+	Needs      string `json:"needs,omitempty"` // checked again on every call
+	Owned      bool   `json:"owned,omitempty"`
+	Repeatable bool   `json:"repeatable"`
+	Approve    bool   `json:"approve,omitempty"` // the caller decides on every call
+	Changes    bool   `json:"changes,omitempty"`
+}
+
+type Error struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type StatusData struct {
+	Status Status `json:"status"`
+	Error  *Error `json:"error,omitempty"`
+}
+
+// Approval is the caller's decision about one call of a server tool.
+type Approval struct {
+	CallID   string `json:"call_id"`
+	Approved bool   `json:"approved"`
+}
+
+// userData is a message of the person.
+type userData struct {
+	Content string        `json:"content"`
+	Files   []module.File `json:"files,omitempty"`
+}
+
+type laterData struct {
+	CallID string `json:"call_id"`
+}
+
+type assistantData struct {
+	llm.Message
+	FinishReason string      `json:"finish_reason"`
+	Usage        store.Usage `json:"usage"`
+	DurationMS   int64       `json:"duration_ms"`
+}
+
+type compactData struct {
+	Summary string `json:"summary"`
+	// Messages is how many messages at the start of the history it replaces.
+	Messages int         `json:"messages"`
+	Usage    store.Usage `json:"usage"`
+}
+
+type entry struct {
+	role   string
+	enc    llm.Encoded
+	images int // pictures in enc
+	pixels int // bytes that they take there
+}
+
+// tokens is a deliberately high estimate: three bytes per token. Providers count
+// a picture by its dimensions and not by its bytes.
+func (e entry) tokens() int64 {
+	return int64(len(e.enc.Body)-e.pixels)/3 + int64(e.images)*1500
+}
+
+// session is the in-memory state of a run, always equal to the fold of its events.
+// While the status is Running only the loop goroutine changes it.
+type session struct {
+	mu      sync.Mutex
+	id      string
+	tenant  string
+	cfg     Config
+	proto   llm.Protocol
+	images  bool // the model understands pictures
+	tools   []byte
+	status  Status
+	seq     int64
+	turns   int // model calls since the last user message
+	history []entry
+	base    int64             // estimated tokens of the system prompt and tools
+	tokens  int64             // estimated size of the next prompt
+	pending []llm.ToolCall    // calls without a result, in call order
+	allowed map[string]bool   // pending calls that the caller approved
+	later   map[string]bool   // pending calls whose server tool answers through Input
+	queued  int               // messages that waited in the inbox at the last step
+	files   map[string][]byte // contents for the events that are being applied
+	evict   *time.Timer
+}
+
+func newSession(id, tenant string, cfg Config, model llm.Model) *session {
+	all := slices.Clone(cfg.Tools)
+	for _, t := range cfg.ServerTools {
+		all = append(all, t.Tool)
+	}
+	s := &session{id: id, tenant: tenant, cfg: cfg, proto: model.Protocol, images: model.Images, tools: model.Protocol.EncodeTools(all)}
+	s.base = int64(len(cfg.System)+len(s.tools)) / 3
+	s.tokens = s.base
+	return s
+}
+
+// apply folds one event. Live commits and reloads both go through here.
+func (s *session) apply(e store.Event) error {
+	if err := s.fold(e); err != nil {
+		return fmt.Errorf("event %d: %w", e.Seq, err)
+	}
+	s.seq = e.Seq
+	return nil
+}
+
+func (s *session) fold(e store.Event) error {
+	switch e.Type {
+	case StatusEvent:
+		var d StatusData
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return err
+		}
+		s.status = d.Status
+	case approvalEvent:
+		var d Approval
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return err
+		}
+		s.allowed[d.CallID] = d.Approved
+	case laterEvent:
+		var d laterData
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return err
+		}
+		s.later[d.CallID] = true
+	case compactEvent:
+		var d compactData
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return err
+		}
+		if d.Messages > len(s.history) {
+			return fmt.Errorf("compacts %d of %d messages", d.Messages, len(s.history))
+		}
+		head := entry{role: userEvent, enc: s.proto.Encode(llm.Message{Role: userEvent, Content: summaryIntro + d.Summary})}
+		s.history = append([]entry{head}, s.history[d.Messages:]...)
+		s.tokens = s.base
+		for _, h := range s.history {
+			s.tokens += h.tokens()
+		}
+	case userEvent:
+		var d userData
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return err
+		}
+		h := s.userEntry(d)
+		s.history = append(s.history, h)
+		s.tokens += h.tokens()
+		s.turns = 0
+	case assistantEvent, toolEvent:
+		var d assistantData // a superset of both
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return err
+		}
+		d.Role = e.Type
+		h := entry{role: e.Type, enc: s.proto.Encode(d.Message)}
+		s.history = append(s.history, h)
+		s.tokens += h.tokens()
+		switch e.Type {
+		case assistantEvent:
+			s.turns++
+			s.allowed, s.later = map[string]bool{}, map[string]bool{}
+			s.pending = append(s.pending, d.ToolCalls...)
+			if d.Usage.InputTokens > 0 { // the provider's count beats the estimate
+				s.tokens = d.Usage.InputTokens + d.Usage.OutputTokens
+			}
+		case toolEvent:
+			s.pending = slices.DeleteFunc(s.pending, func(c llm.ToolCall) bool { return c.ID == d.ToolCallID })
+		}
+	default:
+		return fmt.Errorf("unknown type %q", e.Type)
+	}
+	return nil
+}
+
+// need says what the caller has to send before a pending call can finish.
+type need int
+
+const (
+	nothing need = iota
+	result
+	approval
+)
+
+func (c *Config) need(call llm.ToolCall) need {
+	t := c.serverTool(call.Name)
+	switch {
+	case t == nil:
+		return result
+	case t.Approve:
+		return approval
+	}
+	return nothing
+}
+
+// waitsFor counts the pending calls that cannot go on without the caller.
+func (s *session) waitsFor() (n int) {
+	for _, c := range s.pending {
+		if s.later[c.ID] || s.cfg.need(c) != nothing && !s.allowed[c.ID] {
+			n++
+		}
+	}
+	return n
+}
+
+// awaits reports whether the caller owes exactly this for the call.
+func (s *session) awaits(callID string, what need) bool {
+	return slices.ContainsFunc(s.pending, func(c llm.ToolCall) bool {
+		if s.later[c.ID] {
+			return c.ID == callID && what == result
+		}
+		return c.ID == callID && s.cfg.need(c) == what && !s.allowed[c.ID]
+	})
+}
+
+func (c *Config) serverTool(name string) *ServerTool {
+	for i := range c.ServerTools {
+		if c.ServerTools[i].Name == name {
+			return &c.ServerTools[i]
+		}
+	}
+	return nil
+}
+
+func (s *session) messages(n int) []llm.Encoded {
+	out := make([]llm.Encoded, n)
+	for i := range out {
+		out[i] = s.history[i].enc
+	}
+	return out
+}
+
+// draft is an event without a sequence number.
+type draft struct {
+	typ  string
+	data any
+}
+
+func toolResult(callID, content string) draft {
+	return draft{toolEvent, llm.Message{Content: content, ToolCallID: callID}}
+}
+
+func (s *session) events(drafts []draft) ([]store.Event, error) {
+	out := make([]store.Event, len(drafts))
+	for i, d := range drafts {
+		b, err := json.Marshal(d.data)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = store.Event{Seq: s.seq + int64(i) + 1, Type: d.typ, Data: b}
+	}
+	return out, nil
+}
+
+// rejectCall explains why a call cannot run, or returns "".
+func (s *session) rejectCall(c llm.ToolCall) string {
+	known := s.cfg.serverTool(c.Name) != nil ||
+		slices.ContainsFunc(s.cfg.Tools, func(t llm.Tool) bool { return t.Name == c.Name })
+	if !known {
+		return fmt.Sprintf("Error: there is no tool named %q.", c.Name)
+	}
+	var args map[string]any
+	if err := json.Unmarshal([]byte(c.Arguments), &args); err != nil {
+		return "Error: the tool call arguments are not a valid JSON object, so the tool did not run. " +
+			"They may have been cut off. Send the call again with complete arguments."
+	}
+	return ""
+}

@@ -1,0 +1,105 @@
+package run
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/MarioJames/nuevos/engine/internal/llm"
+	"github.com/MarioJames/nuevos/engine/internal/store"
+)
+
+type View struct {
+	ID               string         `json:"id"`
+	Status           Status         `json:"status"`
+	Model            string         `json:"model"`
+	Approve          string         `json:"approve,omitempty"`
+	Output           string         `json:"output,omitempty"`
+	PendingToolCalls []llm.ToolCall `json:"pending_tool_calls,omitempty"` // the caller runs them
+	PendingApprovals []llm.ToolCall `json:"pending_approvals,omitempty"`  // the caller decides on them
+	Error            *Error         `json:"error,omitempty"`
+	Usage            store.Usage    `json:"usage"`
+	CreatedAt        time.Time      `json:"created_at"`
+}
+
+// View reads the stored state, so any instance can answer.
+func (e *Engine) View(ctx context.Context, tenant, id string) (View, error) {
+	row, err := e.store.Run(ctx, tenant, id)
+	if err != nil {
+		return View{}, err
+	}
+	var cfg Config
+	if err := json.Unmarshal(row.Config, &cfg); err != nil {
+		return View{}, err
+	}
+	v := View{ID: id, Status: Status(row.Status), Model: cfg.Model, Approve: cfg.Approve, Usage: row.Usage, CreatedAt: row.CreatedAt}
+	switch v.Status {
+	case Failed:
+		var d StatusData
+		if _, err := e.last(ctx, id, StatusEvent, &d); err != nil {
+			return v, err
+		}
+		v.Error = d.Error
+	case Completed, Waiting:
+		var m llm.Message
+		seq, err := e.last(ctx, id, assistantEvent, &m)
+		if err != nil {
+			return v, err
+		}
+		v.Output = m.Content
+		if v.Status == Waiting {
+			return v, e.addPending(ctx, &v, &cfg, seq, m.ToolCalls)
+		}
+	}
+	return v, nil
+}
+
+func (e *Engine) last(ctx context.Context, id, typ string, v any) (int64, error) {
+	ev, err := e.store.LastEvent(ctx, id, typ)
+	if err != nil || ev == nil {
+		return 0, err
+	}
+	return ev.Seq, json.Unmarshal(ev.Data, v)
+}
+
+// addPending sorts the calls of the last answer that still need the caller.
+func (e *Engine) addPending(ctx context.Context, v *View, cfg *Config, after int64, calls []llm.ToolCall) error {
+	events, err := e.store.Events(ctx, v.ID, after)
+	if err != nil {
+		return err
+	}
+	answered, decided, later := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, ev := range events {
+		var d struct {
+			ToolCallID string `json:"tool_call_id"`
+			CallID     string `json:"call_id"`
+		}
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			return err
+		}
+		switch ev.Type {
+		case toolEvent:
+			answered[d.ToolCallID] = true
+		case approvalEvent:
+			decided[d.CallID] = true
+		case laterEvent:
+			later[d.CallID] = true
+		}
+	}
+	for _, c := range calls {
+		switch {
+		case answered[c.ID]:
+		case later[c.ID]:
+			// A module answers its own calls. Only a question is for the caller.
+			if cfg.serverTool(c.Name).Set == Own {
+				v.PendingToolCalls = append(v.PendingToolCalls, c)
+			}
+		case decided[c.ID]:
+		case cfg.need(c) == approval:
+			v.PendingApprovals = append(v.PendingApprovals, c)
+		case cfg.need(c) == result:
+			v.PendingToolCalls = append(v.PendingToolCalls, c)
+		}
+	}
+	return nil
+}

@@ -1,0 +1,576 @@
+// Package api serves the HTTP contract described in openapi.yaml.
+package api
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"net/http"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/MarioJames/nuevos/engine/internal/llm"
+	"github.com/MarioJames/nuevos/engine/internal/run"
+	"github.com/MarioJames/nuevos/engine/internal/store"
+	"github.com/MarioJames/nuevos/module"
+	"github.com/MarioJames/nuevos/server"
+)
+
+const (
+	maxBody         = 32 << 20
+	defaultMaxTurns = 50
+	maxMaxTurns     = 1000
+)
+
+type service struct {
+	store  *store.Store
+	engine *run.Engine
+	offers *module.Offers
+	who    func(*http.Request) (*server.Rights, error)
+	rights func(context.Context, server.Identity) (*server.Rights, error)
+	key    string // opens the API of the other instances
+	// work bounds how many request bodies are decoded and stored at once. Each
+	// one briefly needs several times its size, so a burst would pile up.
+	work chan struct{}
+}
+
+// New also offers the module.Runner and the module.Files of this engine.
+func New(st *store.Store, engine *run.Engine, srv *server.Server, offers *module.Offers, key string) http.Handler {
+	s := &service{st, engine, offers, srv.Who, srv.Rights, key, make(chan struct{}, 2*runtime.GOMAXPROCS(0))}
+	offers.Add(s)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", s.health)
+	mux.HandleFunc("POST /v1/runs", s.may("write", s.createRun))
+	mux.HandleFunc("GET /v1/runs/options", s.may("read", s.options))
+	mux.HandleFunc("POST /v1/runs/files", s.may("write", s.postFile))
+	mux.HandleFunc("GET /v1/runs/{id}", s.may("read", s.getRun))
+	mux.HandleFunc("DELETE /v1/runs/{id}", s.may("write", s.deleteRun))
+	// One pattern, because "/v1/runs/files/{file}" would overlap with it.
+	events, file := s.may("read", s.getEvents), s.may("read", s.getFile)
+	mux.HandleFunc("GET /v1/runs/{id}/{part}", func(w http.ResponseWriter, r *http.Request) {
+		switch id, part := r.PathValue("id"), r.PathValue("part"); {
+		case id == "files":
+			r.SetPathValue("id", "")
+			r.SetPathValue("file", part)
+			file(w, r)
+		case part == "events":
+			events(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	mux.HandleFunc("POST /v1/runs/{id}/input", s.may("write", s.postInput))
+	mux.HandleFunc("POST /v1/runs/{id}/cancel", s.may("write", s.cancelRun))
+	return mux
+}
+
+// may finds out who calls and checks the permission. A run belongs to the person
+// who started it. Others do not see it, whatever their role is.
+func (s *service) may(verb string, next func(w http.ResponseWriter, r *http.Request, who *server.Rights)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		who, err := s.who(r)
+		if err == nil {
+			if _, ok := who.Allow("runs:"+verb, true); !ok {
+				err = server.Fail(http.StatusForbidden, "forbidden", "missing permission runs:"+verb)
+			}
+		}
+		if id := r.PathValue("id"); err == nil && id != "" && who.Subject != "" {
+			var row store.Run
+			if row, err = s.store.Run(r.Context(), who.Tenant, id); err == nil && row.Subject != who.Subject {
+				err = store.ErrNotFound
+			}
+		}
+		if err != nil {
+			writeFailure(w, r, err)
+			return
+		}
+		if verb == "write" {
+			server.Log(who, r.Method, r.URL.Path)
+		}
+		next(w, r, who)
+	}
+}
+
+func (s *service) health(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := s.store.Ping(ctx); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "database_unavailable", "the database is not reachable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+type modelOption struct {
+	Name   string `json:"name"`
+	Images bool   `json:"images"`
+}
+
+// options names what a run can be started with. The first model is the default.
+func (s *service) options(w http.ResponseWriter, _ *http.Request, who *server.Rights) {
+	models := []modelOption{}
+	for _, name := range slices.Sorted(maps.Keys(s.engine.Models)) {
+		m := modelOption{name, s.engine.Models[name].Images}
+		if name == s.engine.Default {
+			models = slices.Insert(models, 0, m)
+		} else {
+			models = append(models, m)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"models": models, "toolsets": slices.Sorted(maps.Keys(s.engine.Toolsets))})
+}
+
+type createRequest struct {
+	Agent        string                     `json:"agent"`
+	Model        string                     `json:"model"`
+	System       string                     `json:"system"`
+	Messages     []message                  `json:"messages"`
+	From         *run.From                  `json:"from"`
+	Tools        []llm.Tool                 `json:"tools"`
+	Approve      string                     `json:"approve"`
+	ApproveTools []string                   `json:"approve_tools"`
+	Toolsets     map[string]json.RawMessage `json:"toolsets"` // name to grant
+	MaxTurns     int                        `json:"max_turns"`
+	Stream       bool                       `json:"stream"`
+}
+
+type message struct {
+	Role    string   `json:"role"`
+	Content string   `json:"content"`
+	Files   []string `json:"files"`
+}
+
+// read decodes a request and puts it on top of the agent that it names.
+func (s *service) read(ctx context.Context, by server.Identity, body []byte) (*createRequest, error) {
+	var q createRequest
+	if err := strict(body, &q); err != nil {
+		return nil, err
+	}
+	if q.Agent != "" {
+		agents, ok := module.Find[module.Agents](s.offers)
+		if !ok {
+			return nil, server.Invalid("agent: this server has no agents")
+		}
+		kept, err := agents.Agent(ctx, by, q.Agent)
+		if err != nil {
+			return nil, err
+		}
+		var base createRequest
+		if err := json.Unmarshal(kept, &base); err != nil {
+			return nil, fmt.Errorf("agent %s: %w", q.Agent, err)
+		}
+		if base.Toolsets == nil { // it may use everything
+			base.Toolsets = map[string]json.RawMessage{}
+			for name := range s.engine.Toolsets {
+				base.Toolsets[name] = json.RawMessage(`{}`)
+			}
+		}
+		// What was removed from the server since must not break the agent.
+		maps.DeleteFunc(base.Toolsets, func(name string, _ json.RawMessage) bool { return s.engine.Toolsets[name] == nil })
+		q = base
+		if err := strict(body, &q); err != nil { // fields win, toolsets are merged
+			return nil, err
+		}
+		q.Model = cmp.Or(q.Model, base.Model)
+		// Models do not know the date. A run may go on for days, its prompt stays the same.
+		q.System = strings.TrimSpace(q.System + "\n\nThis conversation began on " + time.Now().Format("Monday, 2 January 2006") + ".")
+	}
+	q.Model = cmp.Or(q.Model, s.engine.Default)
+	if err := q.validate(s.engine); err != nil {
+		return nil, server.Invalid(err.Error())
+	}
+	return &q, nil
+}
+
+var toolName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+func (q *createRequest) validate(engine *run.Engine) error {
+	if !engine.HasModel(q.Model) {
+		return fmt.Errorf("model %q is not configured", q.Model)
+	}
+	if q.Approve != "" && q.Approve != "changes" {
+		return errors.New(`approve must be "changes" or left out`)
+	}
+	if n := len(q.Messages); n == 0 && q.From == nil || n > 0 && q.Messages[n-1].Role != "user" {
+		return errors.New("messages must end with a user message")
+	}
+	for i, m := range q.Messages {
+		if m.Role != "user" && m.Role != "assistant" {
+			return fmt.Errorf("messages[%d].role must be user or assistant", i)
+		}
+		if len(m.Files) > 0 && m.Role != "user" {
+			return fmt.Errorf("messages[%d].files: only a user can send files", i)
+		}
+		if m.Content == "" && len(m.Files) == 0 {
+			return fmt.Errorf("messages[%d].content is empty", i)
+		}
+	}
+	seen := map[string]bool{}
+	for i, t := range q.Tools {
+		if !toolName.MatchString(t.Name) || seen[t.Name] {
+			return fmt.Errorf("tools[%d].name must be unique and match %s", i, toolName)
+		}
+		seen[t.Name] = true
+		var schema map[string]any
+		if t.Parameters != nil && (json.Unmarshal(t.Parameters, &schema) != nil || schema == nil) {
+			return fmt.Errorf("tools[%d].parameters must be a JSON Schema object", i)
+		}
+	}
+	for name := range q.Toolsets {
+		if engine.Toolsets[name] == nil {
+			return fmt.Errorf("toolset %q is not available on this server", name)
+		}
+	}
+	if q.MaxTurns == 0 {
+		q.MaxTurns = defaultMaxTurns
+	}
+	if q.MaxTurns < 1 || q.MaxTurns > maxMaxTurns {
+		return fmt.Errorf("max_turns must be between 1 and %d", maxMaxTurns)
+	}
+	return nil
+}
+
+func (s *service) createRun(w http.ResponseWriter, r *http.Request, who *server.Rights) {
+	started, sub, ok := s.startRun(w, r, who)
+	if !ok {
+		return
+	}
+	w.Header().Set("Location", "/v1/runs/"+started.ID)
+	if sub == nil {
+		writeJSON(w, http.StatusCreated, started)
+		return
+	}
+	defer sub.Close()
+	out := newEventWriter(w, http.StatusCreated)
+	b, _ := json.Marshal(started)
+	if out.write(store.Event{Type: "run", Data: b}) == nil {
+		s.follow(r.Context(), out, sub, who.Tenant, started.ID, started.LastSeq, false)
+	}
+}
+
+// startRun is separate from createRun so that a long stream does not keep the
+// decoded request in memory. The subscription is nil unless streaming was asked for.
+func (s *service) startRun(w http.ResponseWriter, r *http.Request, who *server.Rights) (ref runRef, sub *run.Subscription, ok bool) {
+	body, ok := readBody(w, r)
+	if !ok {
+		return ref, nil, false
+	}
+	s.work <- struct{}{}
+	defer func() { <-s.work }() // the slot covers the request until it is stored
+	q, err := s.read(r.Context(), who.Identity, body)
+	if err != nil {
+		writeFailure(w, r, err)
+		return ref, nil, false
+	}
+	id := run.NewID()
+	if q.Stream { // subscribe first so that no early text is missed
+		sub = s.engine.Subscribe(id)
+	}
+	seq, err := s.create(r.Context(), who, id, q)
+	if err == nil {
+		return runRef{id, run.Running, seq}, sub, true
+	}
+	if sub != nil {
+		sub.Close()
+	}
+	writeFailure(w, r, err)
+	return ref, nil, false
+}
+
+// create holds a work slot, except while it asks tool servers.
+func (s *service) create(ctx context.Context, who *server.Rights, id string, q *createRequest) (int64, error) {
+	messages := make([]run.Message, len(q.Messages))
+	for i, m := range q.Messages {
+		files, err := s.filesFor(ctx, who.Identity, q.Model, m.Files)
+		if err != nil {
+			return 0, err
+		}
+		messages[i] = run.Message{Role: m.Role, Content: m.Content, Files: files}
+	}
+	var serverTools []run.ServerTool
+	system := q.System
+	if len(q.Toolsets) > 0 {
+		<-s.work // a slow tool server must not hold a slot
+		tools, brief, err := s.engine.ServerTools(ctx, who, q.Toolsets)
+		s.work <- struct{}{}
+		if err != nil {
+			slog.Warn("could not list server tools", "error", err)
+			return 0, &toolsUnavailable{err}
+		}
+		system = strings.TrimSpace(system + "\n\n" + brief)
+		for _, t := range tools {
+			if slices.ContainsFunc(q.Tools, func(o llm.Tool) bool { return o.Name == t.Name }) {
+				return 0, server.Invalid(fmt.Sprintf("tool name %q is taken by a server tool", t.Name))
+			}
+		}
+		serverTools = tools
+	}
+	for i, t := range serverTools {
+		serverTools[i].Approve = q.Approve == "changes" && t.Changes
+	}
+	for _, name := range q.ApproveTools {
+		i := slices.IndexFunc(serverTools, func(t run.ServerTool) bool { return t.Name == name })
+		if i < 0 { // a typo here would run the tool without asking
+			return 0, server.Invalid(fmt.Sprintf("approve_tools: the run has no server tool named %q", name))
+		}
+		serverTools[i].Approve = true
+	}
+	return s.engine.Create(ctx, id, run.Config{
+		By:    who.Identity,
+		Agent: q.Agent,
+		Model: q.Model, System: system, Tools: q.Tools, ServerTools: serverTools,
+		Grants: q.Toolsets, MaxTurns: q.MaxTurns, Approve: q.Approve,
+	}, q.From, messages)
+}
+
+// toolsUnavailable can pass: a tool server did not answer.
+type toolsUnavailable struct{ error }
+
+// Check implements module.Runner.
+func (s *service) Check(ctx context.Context, by server.Identity, request json.RawMessage) error {
+	_, _, err := s.kept(ctx, by, request)
+	return err
+}
+
+// kept reads a request that a module kept, for the person it was kept for.
+func (s *service) kept(ctx context.Context, by server.Identity, request json.RawMessage) (*server.Rights, *createRequest, error) {
+	who, err := s.rights(ctx, by)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, ok := who.Allow("runs:write", true); !ok {
+		return nil, nil, server.Fail(http.StatusForbidden, "forbidden", "missing permission runs:write")
+	}
+	q, err := s.read(ctx, by, request)
+	if err != nil {
+		return nil, nil, err
+	}
+	if q.Stream {
+		return nil, nil, server.Invalid("stream is for callers that wait for the answer")
+	}
+	return who, q, nil
+}
+
+// Start implements module.Runner.
+func (s *service) Start(ctx context.Context, by server.Identity, id string, request json.RawMessage) error {
+	if _, err := s.store.Run(ctx, by.Tenant, id); !errors.Is(err, store.ErrNotFound) {
+		return err // it runs already, or the database does not answer
+	}
+	who, q, err := s.kept(ctx, by, request)
+	if err != nil {
+		return err
+	}
+	s.work <- struct{}{}
+	defer func() { <-s.work }()
+	_, err = s.create(ctx, who, id, q)
+	if errors.Is(err, store.ErrExists) {
+		return nil
+	}
+	return err
+}
+
+// Delete implements module.Runner.
+func (s *service) Delete(ctx context.Context, by server.Identity, id string) error {
+	row, err := s.store.Run(ctx, by.Tenant, id)
+	if errors.Is(err, store.ErrNotFound) || err == nil && by.Subject != "" && row.Subject != by.Subject {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// A step that is under way when the row disappears cannot be stored, and
+	// then the loop stops.
+	if _, _, err := s.engine.Cancel(ctx, by.Tenant, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	return s.store.Delete(ctx, id)
+}
+
+func (s *service) deleteRun(w http.ResponseWriter, r *http.Request, who *server.Rights) {
+	if err := s.Delete(r.Context(), who.Identity, r.PathValue("id")); err != nil {
+		writeFailure(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type runRef struct {
+	ID      string     `json:"id"`
+	Status  run.Status `json:"status"`
+	LastSeq int64      `json:"last_seq"`
+}
+
+func (s *service) postInput(w http.ResponseWriter, r *http.Request, who *server.Rights) {
+	body, ok := readBody(w, r)
+	if !ok {
+		return
+	}
+	s.work <- struct{}{}
+	defer func() { <-s.work }()
+	var q struct {
+		run.Input
+		Files []string `json:"files"`
+	}
+	if err := strict(body, &q); err != nil {
+		writeFailure(w, r, err)
+		return
+	}
+	if q.Message == "" && len(q.Files) == 0 && len(q.ToolResults) == 0 && len(q.Approvals) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "message, files, tool_results or approvals is required")
+		return
+	}
+	id, in := r.PathValue("id"), q.Input
+	if len(q.Files) > 0 {
+		model, err := s.engine.ModelOf(r.Context(), who.Tenant, id)
+		if err == nil {
+			in.Files, err = s.filesFor(r.Context(), who.Identity, model, q.Files)
+		}
+		if err != nil {
+			writeFailure(w, r, err)
+			return
+		}
+	}
+	status, seq, err := s.engine.Input(r.Context(), who.Tenant, id, in)
+	if err != nil {
+		writeFailure(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, runRef{id, status, seq})
+}
+
+func (s *service) cancelRun(w http.ResponseWriter, r *http.Request, who *server.Rights) {
+	id := r.PathValue("id")
+	status, seq, err := s.engine.Cancel(r.Context(), who.Tenant, id)
+	if err != nil {
+		writeFailure(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, runRef{id, status, seq})
+}
+
+func (s *service) getRun(w http.ResponseWriter, r *http.Request, who *server.Rights) {
+	v, err := s.engine.View(r.Context(), who.Tenant, r.PathValue("id"))
+	if err != nil {
+		writeFailure(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+func (s *service) getEvents(w http.ResponseWriter, r *http.Request, who *server.Rights) {
+	cursor := r.Header.Get("Last-Event-ID")
+	if cursor == "" {
+		cursor = r.URL.Query().Get("after")
+	}
+	var after int64
+	if cursor != "" {
+		n, err := strconv.ParseInt(cursor, 10, 64)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "invalid_request", "after must be a sequence number")
+			return
+		}
+		after = n
+	}
+	id := r.PathValue("id")
+	row, err := s.store.Run(r.Context(), who.Tenant, id)
+	if err != nil {
+		writeFailure(w, r, err)
+		return
+	}
+	// Subscribe before reading the log: an event that lands in between shows up
+	// in both, and the sequence number removes the copy.
+	sub := s.engine.Subscribe(id)
+	defer sub.Close()
+	events, err := s.store.Events(r.Context(), id, after)
+	if err != nil {
+		writeFailure(w, r, err)
+		return
+	}
+	out := newEventWriter(w, http.StatusOK)
+	settled := len(events) == 0 && run.Status(row.Status).Settled()
+	for _, e := range events {
+		if out.write(e) != nil {
+			return
+		}
+		after, settled = e.Seq, settles(e)
+	}
+	if settled {
+		return
+	}
+	events = nil
+	s.follow(r.Context(), out, sub, who.Tenant, id, after, r.Header.Get(relayHeader) != "")
+}
+
+// readBody reads outside the work limit: a slow client must not hold a slot.
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	src := http.MaxBytesReader(w, r.Body, maxBody)
+	var body []byte
+	var err error
+	if n := r.ContentLength; n >= 0 && n <= maxBody {
+		body = make([]byte, n)
+		_, err = io.ReadFull(src, body)
+	} else {
+		body, err = io.ReadAll(src)
+	}
+	if err == nil {
+		return body, true
+	}
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		writeError(w, http.StatusRequestEntityTooLarge, "too_large", "the request body may have at most 32 MB")
+	} else {
+		writeError(w, http.StatusBadRequest, "invalid_request", "could not read the request body")
+	}
+	return nil, false
+}
+
+func strict(body []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return server.Invalid("invalid JSON body: " + err.Error())
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, code int, kind, msg string) {
+	writeJSON(w, code, map[string]run.Error{"error": {Code: kind, Message: msg}})
+}
+
+func writeFailure(w http.ResponseWriter, r *http.Request, err error) {
+	_, refused := errors.AsType[*run.StateError](err)
+	tools, unavailable := errors.AsType[*toolsUnavailable](err)
+	known, ok := errors.AsType[*server.Error](err)
+	switch {
+	case ok:
+		writeError(w, known.Status, known.Detail.Code, known.Detail.Message)
+	case unavailable:
+		writeError(w, http.StatusBadGateway, "tool_server_unavailable", tools.Error())
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found", "run not found")
+	case errors.Is(err, store.ErrNoFile):
+		writeError(w, http.StatusNotFound, "not_found", "file not found")
+	case refused, errors.Is(err, store.ErrConflict):
+		writeError(w, http.StatusConflict, "conflict", err.Error())
+	case errors.Is(err, run.ErrClosing):
+		writeError(w, http.StatusServiceUnavailable, "shutting_down", err.Error())
+	default:
+		slog.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "internal error")
+	}
+}
