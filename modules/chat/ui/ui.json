@@ -1,0 +1,14 @@
+{
+  "pages": [
+    { "path": "", "view": "Start", "whole": true, "menu": { "title": "home", "icon": "House", "order": 0 } },
+    { "path": "/with/:agent", "view": "Start", "whole": true, "side": "Topics" },
+    { "path": "/:id", "view": "Conversation", "whole": true, "side": "Topics" }
+  ],
+  "opens": {
+    "step": { "shape": "match", "props": { "arguments": "string", "result": "string", "state": "string" } }
+  },
+  "slots": [
+    { "into": "system.sidebar", "title": "recent", "view": "Recent", "order": 1 },
+    { "into": "system.sidebar", "title": "agents", "view": "Agents", "order": 2 }
+  ]
+}

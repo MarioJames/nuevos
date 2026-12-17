@@ -1,0 +1,336 @@
+// Folding the stored and live events of a run into messages for the page.
+// Pure: the same events always give the same messages, nothing is fetched.
+
+import type { FileRef } from './api';
+
+export interface RawEvent {
+  /** The sequence number of a stored event. Live events have none. */
+  id?: number;
+  type: string;
+  data: Record<string, unknown>;
+}
+
+export type StepState = 'done' | 'failed' | 'waiting' | 'working';
+
+export interface PlanStep {
+  state: string;
+  title: string;
+}
+
+export interface AskQuestion {
+  options: string[];
+  question: string;
+}
+
+/** What the person answered to runs__ask, as it is sent to the assistant. */
+export interface AskAnswer {
+  answer: string;
+  question: string;
+}
+
+export interface Step {
+  approval?: boolean;
+  arguments: string;
+  ask?: AskQuestion[];
+  callId: string;
+  files: FileRef[];
+  later?: boolean;
+  name: string;
+  plan?: PlanStep[];
+  result?: string;
+  seq?: number;
+  state: StepState;
+}
+
+export interface Answer {
+  files: FileRef[];
+  seq?: number;
+  steps: Step[];
+  /** Live text after the last stored event, shown until the stored text replaces it. */
+  streaming: string;
+  text: string;
+}
+
+export interface UserMessage {
+  content: string;
+  files: FileRef[];
+  seq?: number;
+}
+
+export type Item =
+  | { answer: Answer; kind: 'answer' }
+  | { kind: 'compact'; messages: number; seq?: number; summary: string }
+  | { kind: 'user'; message: UserMessage };
+
+export interface Folded {
+  /** The error text of a failed run, when the run said why. */
+  error?: string;
+  items: Item[];
+  /** The sequence number of the last stored event seen. */
+  lastSeq: number;
+  /** The latest plan, set again in full by every runs__plan call. */
+  plan: PlanStep[];
+  /** Steps still waiting for an approval: unresolved, not later, not the ask tool. */
+  pendingApprovals: Step[];
+  /** The step of runs__ask that waits for answers, when there is one. */
+  pendingAsk?: Step;
+  status: string;
+}
+
+const SETTLED = new Set(['cancelled', 'completed', 'failed']);
+
+const text = (v: unknown): string => (typeof v === 'string' ? v : v == null ? '' : String(v));
+
+const filesOf = (v: unknown): FileRef[] => {
+  if (!Array.isArray(v)) return [];
+  return v.flatMap((f) => {
+    if (!f || typeof f !== 'object') return [];
+    const o = f as Record<string, unknown>;
+    if (typeof o.id !== 'string' || !o.id) return [];
+    return [{ id: o.id, name: text(o.name) || o.id, size: Number(o.size) || 0, type: text(o.type) }];
+  });
+};
+
+/** A tool result may carry files as JSON: {"files":[{id,name,type,size}], ...}. */
+export const filesInResult = (result: string): FileRef[] => {
+  try {
+    const parsed = JSON.parse(result) as unknown;
+    if (parsed && typeof parsed === 'object') return filesOf((parsed as Record<string, unknown>).files);
+  } catch {}
+  return [];
+};
+
+const planOf = (step: Step): PlanStep[] => {
+  try {
+    const parsed = JSON.parse(step.arguments) as { steps?: unknown };
+    if (!Array.isArray(parsed.steps)) return [];
+    return parsed.steps.flatMap((s) => {
+      if (!s || typeof s !== 'object') return [];
+      const o = s as Record<string, unknown>;
+      return [{ state: text(o.state) || 'todo', title: text(o.title) }];
+    });
+  } catch {
+    return [];
+  }
+};
+
+const askOf = (step: Step): AskQuestion[] => {
+  try {
+    const parsed = JSON.parse(step.arguments) as { questions?: unknown };
+    if (!Array.isArray(parsed.questions)) return [];
+    return parsed.questions.flatMap((q) => {
+      if (!q || typeof q !== 'object') return [];
+      const o = q as Record<string, unknown>;
+      return [{ options: Array.isArray(o.options) ? o.options.map(text).filter(Boolean) : [], question: text(o.question) }];
+    });
+  } catch {
+    return [];
+  }
+};
+
+export function fold(events: RawEvent[]): Folded {
+  const items: Item[] = [];
+  const byCall = new Map<string, Step>();
+  let answer: Answer | undefined;
+  let live = '';
+  let plan: PlanStep[] = [];
+  let status = '';
+  let error: string | undefined;
+  let lastSeq = 0;
+
+  const ensureAnswer = (seq?: number): Answer => {
+    if (!answer) {
+      answer = { files: [], seq, steps: [], streaming: '', text: '' };
+      items.push({ answer, kind: 'answer' });
+    } else if (answer.seq === undefined) answer.seq = seq;
+    return answer;
+  };
+  const findStep = (callId: string): Step | undefined => byCall.get(callId);
+  const eachStep = (fn: (s: Step) => void) => {
+    for (const item of items) if (item.kind === 'answer') item.answer.steps.forEach(fn);
+  };
+
+  for (const ev of events) {
+    const data = ev.data ?? {};
+    if (ev.id !== undefined) {
+      if (ev.id <= lastSeq) continue; // a reconnect may repeat the last stored event
+      lastSeq = ev.id;
+      live = ''; // stored text replaces the live text streamed for it
+    }
+    switch (ev.type) {
+      case 'user': {
+        items.push({ kind: 'user', message: { content: text(data.content), files: filesOf(data.files), seq: ev.id } });
+        answer = undefined;
+        break;
+      }
+      case 'assistant': {
+        const a = ensureAnswer(ev.id);
+        const content = text(data.content);
+        if (content) a.text = a.text ? `${a.text}${a.text.endsWith('\n') || content.startsWith('\n') ? '' : '\n\n'}${content}` : content;
+        const calls = Array.isArray(data.tool_calls) ? data.tool_calls : [];
+        for (const c of calls) {
+          if (!c || typeof c !== 'object') continue;
+          const o = c as Record<string, unknown>;
+          const step: Step = {
+            arguments: text(o.arguments),
+            callId: text(o.id),
+            files: [],
+            name: text(o.name),
+            seq: ev.id,
+            state: 'working',
+          };
+          if (step.name === 'runs__plan') {
+            step.plan = planOf(step);
+            plan = step.plan;
+          } else if (step.name === 'runs__ask') step.ask = askOf(step);
+          a.steps.push(step);
+          if (step.callId) byCall.set(step.callId, step);
+        }
+        break;
+      }
+      case 'tool': {
+        const callId = text(data.tool_call_id);
+        const result = typeof data.content === 'string' ? data.content : data.content == null ? '' : JSON.stringify(data.content);
+        let step = findStep(callId);
+        if (!step) {
+          step = { arguments: '', callId, files: [], name: '', seq: ev.id, state: 'working' };
+          ensureAnswer(ev.id).steps.push(step);
+          if (callId) byCall.set(callId, step);
+        }
+        step.result = result;
+        step.state = result.startsWith('Error: ') ? 'failed' : 'done';
+        step.files = filesInResult(result);
+        const a = ensureAnswer();
+        for (const f of step.files) if (!a.files.some((x) => x.id === f.id)) a.files.push(f);
+        if (step.name === 'runs__plan') plan = planOf(step);
+        break;
+      }
+      case 'approval': {
+        const step = findStep(text(data.call_id));
+        if (step) step.approval = data.approved === true;
+        break;
+      }
+      case 'later': {
+        const step = findStep(text(data.call_id));
+        if (step) {
+          step.later = true;
+          step.state = 'waiting';
+        }
+        break;
+      }
+      case 'compact': {
+        items.push({ kind: 'compact', messages: Number(data.messages) || 0, seq: ev.id, summary: text(data.summary) });
+        answer = undefined;
+        break;
+      }
+      case 'status': {
+        status = text(data.status);
+        const e = data.error as { message?: unknown } | undefined;
+        error = e?.message ? text(e.message) : undefined;
+        if (status === 'waiting') eachStep((s) => { if (s.state === 'working') s.state = 'waiting'; });
+        if (status === 'running')
+          eachStep((s) => {
+            if (s.state === 'waiting' && !s.later && s.name !== 'runs__ask') s.state = 'working';
+          });
+        if (status === 'failed')
+          eachStep((s) => {
+            if (s.state === 'working' || s.state === 'waiting') s.state = 'failed';
+          });
+        break;
+      }
+      case 'delta': {
+        live += text(data.text);
+        ensureAnswer().streaming = live;
+        break;
+      }
+      case 'retry': {
+        live = '';
+        if (answer) answer.streaming = '';
+        break;
+      }
+      default:
+        break;
+    }
+    // Live text of an answer that a stored event has just replaced is gone.
+    if (answer && ev.id !== undefined) answer.streaming = '';
+  }
+
+  const unresolved = (item: Item): Step[] =>
+    item.kind === 'answer' ? item.answer.steps.filter((s) => s.result === undefined && s.state === 'waiting') : [];
+  const pendingApprovals = status === 'waiting' ? items.flatMap(unresolved).filter((s) => !s.later && s.name !== 'runs__ask') : [];
+  const pendingAsk = items.flatMap(unresolved).find((s) => s.name === 'runs__ask');
+
+  return { error, items, lastSeq, pendingApprovals, pendingAsk, plan, status };
+}
+
+/** The sequence number of the stored event before `seq`, or 0 when there is none. */
+export function previousSeq(events: RawEvent[], seq: number): number {
+  let before = 0;
+  for (const ev of events) if (ev.id !== undefined && ev.id < seq && ev.id > before) before = ev.id;
+  return before;
+}
+
+/** The sequence number of the last user message, the point a regeneration starts from. */
+export function lastUserSeq(folded: Folded): number {
+  let seq = 0;
+  for (const item of folded.items) if (item.kind === 'user' && item.message.seq) seq = item.message.seq;
+  return seq;
+}
+
+export const answersOf = (step: Step): AskAnswer[] => {
+  try {
+    const parsed = JSON.parse(step.result ?? '') as unknown;
+    return Array.isArray(parsed) ? parsed.filter((a): a is AskAnswer => typeof a?.question === 'string' && typeof a?.answer === 'string') : [];
+  } catch {
+    return [];
+  }
+};
+
+/** Adds new events. Streamed text goes as soon as the stored event with all of it is there. */
+export function append(events: RawEvent[], fresh: RawEvent[]): RawEvent[] {
+  let stored = -1;
+  fresh.forEach((e, i) => { if (e.id !== undefined) stored = i; });
+  if (stored < 0) return [...events, ...fresh];
+  return [...events.filter((e) => e.id !== undefined), ...fresh.filter((e, i) => e.id !== undefined || i > stored)];
+}
+
+export const isSettled = (status: string) => SETTLED.has(status);
+
+const readable = (value: string) => value.replace(/[_-]+/g, ' ').trim();
+
+const pairLabel = (name: string) => {
+  const [service, ...tool] = name.split('__');
+  const rest = tool.join('__');
+  return rest ? `${readable(service)} · ${readable(rest)}` : readable(service);
+};
+
+/** The readable name of a tool, without the module prefix or the raw plugin service name. */
+export function toolLabel(name: string, argumentsText = ''): string {
+  const [from, ...tool] = name.split('__');
+  if (from === 'plugins') {
+    if (tool.length === 1 && (tool[0] === 'change_with_tool' || tool[0] === 'use_tool')) {
+      try {
+        const parsed = JSON.parse(argumentsText) as { name?: unknown };
+        if (typeof parsed?.name === 'string' && parsed.name) {
+          const value = parsed.name.startsWith('plugins__') ? parsed.name.slice('plugins__'.length) : parsed.name;
+          return pairLabel(value);
+        }
+      } catch {}
+      return tool[0];
+    }
+    if (tool.length > 1) return pairLabel(tool.join('__'));
+  }
+  return tool.join('__') || from;
+}
+
+/** The first text value of a tool's JSON arguments, for a one-line summary of a step. */
+export function firstTextArgument(argumentsText: string): string {
+  try {
+    const parsed = JSON.parse(argumentsText) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return '';
+    const preferred = ['query', 'text', 'content', 'title', 'path', 'command', 'url', 'name', 'question', 'pattern'];
+    for (const k of preferred) if (typeof parsed[k] === 'string' && parsed[k]) return parsed[k] as string;
+    for (const v of Object.values(parsed)) if (typeof v === 'string' && v) return v;
+  } catch {}
+  return '';
+}

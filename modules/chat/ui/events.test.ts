@@ -1,0 +1,192 @@
+import { describe, expect, test } from 'bun:test';
+
+import { filesInResult, firstTextArgument, fold, lastUserSeq, previousSeq, toolLabel, type RawEvent, type Step } from './events';
+
+const ev = (id: number | undefined, type: string, data: Record<string, unknown>): RawEvent =>
+  id === undefined ? { data, type } : { data, id, type };
+
+const stepsOf = (events: RawEvent[]): Step[] =>
+  fold(events).items.flatMap((i) => (i.kind === 'answer' ? i.answer.steps : []));
+
+const user = (id: number, content = 'hello') => ev(id, 'user', { content });
+
+describe('fold', () => {
+  test('a user message and its answer', () => {
+    const f = fold([user(1, 'Hi'), ev(2, 'assistant', { content: 'Hello.' }), ev(3, 'status', { status: 'completed' })]);
+    expect(f.items.map((i) => i.kind)).toEqual(['user', 'answer']);
+    expect(f.status).toBe('completed');
+    expect(lastUserSeq(f)).toBe(1);
+  });
+
+  test('deltas stream into the answer and stored text replaces them', () => {
+    const live = fold([user(1), ev(undefined, 'delta', { text: 'Hel' }), ev(undefined, 'delta', { text: 'lo' })]);
+    const item = live.items[1];
+    if (item.kind !== 'answer') throw new Error('no answer');
+    expect(item.answer.streaming).toBe('Hello');
+    const done = fold([
+      user(1),
+      ev(undefined, 'delta', { text: 'Hel' }),
+      ev(2, 'assistant', { content: 'Hello!' }),
+      ev(3, 'status', { status: 'completed' }),
+    ]);
+    const item2 = done.items[1];
+    if (item2.kind !== 'answer') throw new Error('no answer');
+    expect(item2.answer.text).toBe('Hello!');
+    expect(item2.answer.streaming).toBe('');
+  });
+
+  test('a retry discards the unfinished streamed text', () => {
+    const f = fold([user(1), ev(undefined, 'delta', { text: 'draft' }), ev(undefined, 'retry', { attempt: 1 }), ev(undefined, 'delta', { text: 'final' })]);
+    const item = f.items[1];
+    if (item.kind !== 'answer') throw new Error('no answer');
+    expect(item.answer.streaming).toBe('final');
+  });
+
+  test('tool calls are matched with their results', () => {
+    const events = [
+      user(1),
+      ev(2, 'assistant', { content: '', tool_calls: [{ id: 'c1', name: 'knowledge__search', arguments: '{"query":"price"}' }] }),
+      ev(3, 'tool', { tool_call_id: 'c1', content: '{"hits":2}' }),
+      ev(4, 'assistant', { content: 'Two hits.' }),
+      ev(5, 'status', { status: 'completed' }),
+    ];
+    const [step] = stepsOf(events);
+    expect(step).toMatchObject({ callId: 'c1', name: 'knowledge__search', result: '{"hits":2}', state: 'done' });
+  });
+
+  test('a tool result that starts with Error: is a failed step', () => {
+    const events = [
+      user(1),
+      ev(2, 'assistant', { content: '', tool_calls: [{ id: 'c1', name: 'sandbox__run', arguments: '{}' }] }),
+      ev(3, 'tool', { tool_call_id: 'c1', content: 'Error: boom' }),
+      ev(4, 'status', { status: 'failed', error: { code: 'x', message: 'boom' } }),
+    ];
+    expect(stepsOf(events)[0].state).toBe('failed');
+    expect(fold(events).error).toBe('boom');
+  });
+
+  test('a step is waiting while its approval is open', () => {
+    const events = [
+      user(1),
+      ev(2, 'assistant', { content: '', tool_calls: [{ id: 'c1', name: 'sandbox__write', arguments: '{"path":"a.txt"}' }] }),
+      ev(3, 'status', { status: 'waiting' }),
+    ];
+    const f = fold(events);
+    expect(f.pendingApprovals.map((s) => s.callId)).toEqual(['c1']);
+    const approved = fold([...events, ev(4, 'approval', { call_id: 'c1', approved: true }), ev(5, 'status', { status: 'running' })]);
+    expect(approved.pendingApprovals).toEqual([]);
+    expect(stepsOf([...events, ev(4, 'approval', { call_id: 'c1', approved: true }), ev(5, 'status', { status: 'running' })])[0].state).toBe('working');
+  });
+
+  test('a declined approval is recorded on the step', () => {
+    const events = [
+      user(1),
+      ev(2, 'assistant', { content: '', tool_calls: [{ id: 'c1', name: 'sandbox__write', arguments: '{}' }] }),
+      ev(3, 'status', { status: 'waiting' }),
+      ev(4, 'approval', { call_id: 'c1', approved: false }),
+    ];
+    expect(stepsOf(events)[0].approval).toBe(false);
+  });
+
+  test('runs__ask waits for answers and is not an approval', () => {
+    const events = [
+      user(1),
+      ev(2, 'assistant', {
+        content: '',
+        tool_calls: [{ id: 'c1', name: 'runs__ask', arguments: '{"questions":[{"question":"Which?","options":["a","b"]}]}' }],
+      }),
+      ev(3, 'status', { status: 'waiting' }),
+    ];
+    const f = fold(events);
+    expect(f.pendingApprovals).toEqual([]);
+    expect(f.pendingAsk?.ask).toEqual([{ options: ['a', 'b'], question: 'Which?' }]);
+  });
+
+  test('runs__plan keeps only the latest plan', () => {
+    const call = (id: number, callId: string, state: string) =>
+      ev(id, 'assistant', { content: '', tool_calls: [{ id: callId, name: 'runs__plan', arguments: JSON.stringify({ steps: [{ state, title: 'One' }] }) }] });
+    const f = fold([user(1), call(2, 'c1', 'todo'), ev(3, 'tool', { tool_call_id: 'c1', content: '{}' }), call(4, 'c2', 'done'), ev(5, 'tool', { tool_call_id: 'c2', content: '{}' })]);
+    expect(f.plan).toEqual([{ state: 'done', title: 'One' }]);
+  });
+
+  test('compact keeps the earlier messages and adds a marker', () => {
+    const f = fold([user(1, 'old'), ev(2, 'assistant', { content: 'old answer' }), ev(3, 'compact', { summary: 'sum', messages: 2 }), user(4, 'new')]);
+    expect(f.items.map((i) => i.kind)).toEqual(['user', 'answer', 'compact', 'user']);
+  });
+
+  test('files of a user message and of a tool result', () => {
+    const events = [
+      ev(1, 'user', { content: 'look', files: [{ id: 'f1', name: 'a.png', size: 3, type: 'image/png' }] }),
+      ev(2, 'assistant', { content: '', tool_calls: [{ id: 'c1', name: 'sandbox__export', arguments: '{}' }] }),
+      ev(3, 'tool', { tool_call_id: 'c1', content: '{"files":[{"id":"f2","name":"out.xlsx","size":9,"type":"application/vnd.ms-excel"}],"done":true}' }),
+      ev(4, 'assistant', { content: 'made' }),
+    ];
+    const f = fold(events);
+    const first = f.items[0];
+    if (first.kind !== 'user') throw new Error('no user');
+    expect(first.message.files.map((x) => x.id)).toEqual(['f1']);
+    const answer = f.items[1];
+    if (answer.kind !== 'answer') throw new Error('no answer');
+    expect(answer.answer.files.map((x) => x.id)).toEqual(['f2']);
+    expect(filesInResult('not json')).toEqual([]);
+    expect(filesInResult('{"files":[{"id":"f3"}]}')).toEqual([{ id: 'f3', name: 'f3', size: 0, type: '' }]);
+  });
+
+  test('repeated stored events after a reconnect are folded once', () => {
+    const f = fold([user(1), ev(2, 'assistant', { content: 'A' }), ev(2, 'assistant', { content: 'A' }), ev(3, 'status', { status: 'completed' })]);
+    expect(f.items).toHaveLength(2);
+    expect(f.lastSeq).toBe(3);
+  });
+
+  test('a failed run marks open steps failed and keeps the error', () => {
+    const events = [
+      user(1),
+      ev(2, 'assistant', { content: '', tool_calls: [{ id: 'c1', name: 'web__search', arguments: '{"query":"x"}' }] }),
+      ev(3, 'status', { status: 'failed', error: { code: 'model', message: 'the model is down' } }),
+    ];
+    const f = fold(events);
+    expect(f.error).toBe('the model is down');
+    expect(stepsOf(events)[0].state).toBe('failed');
+  });
+
+  test('later steps stay waiting and are no approvals', () => {
+    const events = [
+      user(1),
+      ev(2, 'assistant', { content: '', tool_calls: [{ id: 'c1', name: 'web__read', arguments: '{"url":"https://x"}' }] }),
+      ev(3, 'later', { call_id: 'c1' }),
+      ev(4, 'status', { status: 'waiting' }),
+    ];
+    const f = fold(events);
+    expect(f.pendingApprovals).toEqual([]);
+    expect(stepsOf(events)[0]).toMatchObject({ later: true, state: 'waiting' });
+  });
+
+  test('toolLabel keeps the module tool names', () => {
+    expect(toolLabel('knowledge__search')).toBe('search');
+    expect(toolLabel('runs__ask')).toBe('ask');
+    expect(toolLabel('sandbox__run')).toBe('run');
+    expect(toolLabel('plain')).toBe('plain');
+    expect(toolLabel('plugins__skill')).toBe('skill');
+    expect(toolLabel('plugins__find_tools')).toBe('find_tools');
+  });
+
+  test('toolLabel reads plugin services and tools', () => {
+    expect(toolLabel('plugins__stock__get_price')).toBe('stock · get price');
+    expect(toolLabel('plugins__my-stock__get_price')).toBe('my stock · get price');
+    expect(toolLabel('plugins__shop-tools__list_orders')).toBe('shop tools · list orders');
+    expect(toolLabel('plugins__change_with_tool', '{"name":"stock__get_price","arguments":{}}')).toBe('stock · get price');
+    expect(toolLabel('plugins__use_tool', '{"name":"my-plugin-stock__get_price","arguments":{}}')).toBe('my plugin stock · get price');
+    expect(toolLabel('plugins__use_tool', '{"name":"plugins__stock__get_price"}')).toBe('stock · get price');
+    expect(toolLabel('plugins__use_tool', 'not json')).toBe('use_tool');
+    expect(toolLabel('plugins__change_with_tool', '{"name":""}')).toBe('change_with_tool');
+  });
+
+  test('previousSeq and firstTextArgument', () => {
+    const events = [user(2), ev(5, 'assistant', { content: 'a' }), user(9, 'b')];
+    expect(previousSeq(events, 9)).toBe(5);
+    expect(previousSeq(events, 2)).toBe(0);
+    expect(firstTextArgument('{"path":"a.txt","content":"hi"}')).toBe('hi');
+    expect(firstTextArgument('{"query":"price"}')).toBe('price');
+    expect(firstTextArgument('oops')).toBe('');
+  });
+});
