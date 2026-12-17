@@ -1,0 +1,1027 @@
+openapi: 3.1.0
+info:
+  title: Nuevos API
+  version: 1.0.0
+  license:
+    name: LobeHub Community License
+    url: https://github.com/lobehub/lobehub/blob/main/LICENSE
+  description: |
+    HTTP contract for the engine of Nuevos. Nuevos is one program
+    (`./cmd/nuevos`): it runs agents at `/v1/runs` and serves enabled modules
+    under `/v1/<module>`. This file documents the engine only (`/health` and
+    `/v1/runs`); module operations and `/v1/system/me` are generated from the
+    code into `openapi.json`.
+
+    `GET /health` is public. With OpenID Connect sign-in configured, a browser
+    uses its session cookie. Otherwise only trusted backends call `/v1`: send
+    `Authorization: Bearer <NUEVOS_API_KEY>` and `X-Tenant-ID` (1 to 200
+    characters), optionally `X-Subject-ID` to act for a person, and optionally
+    `X-Limit` with JSON such as `{"knowledge:read":"all"}`, which only narrows
+    existing rights.
+
+    Errors use `{"error":{"code","message"}}`. Codes are `invalid_request`
+    (400), `unauthorized` (401), `forbidden` and `not_a_member` (403),
+    `not_found` (404), `conflict` (409), `too_large` (413), `internal` (500),
+    `tool_server_unavailable` (502), `shutting_down` and `database_unavailable`
+    (503). Request bodies may be at most 32 MB, and JSON requests reject
+    unknown fields.
+servers:
+  - url: http://127.0.0.1:3011
+    description: Nuevos (default address; override with NUEVOS_LISTEN).
+security:
+  - bearerAuth: []
+tags:
+  - name: Runtime
+    description: Agent runs, served by Nuevos.
+  - name: Health
+    description: Public health check.
+paths:
+  /health:
+    get:
+      operationId: health
+      tags:
+        - Health
+      summary: Check whether the service and its database are reachable
+      security: []
+      responses:
+        '200':
+          description: The database is reachable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                ok: true
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/runs:
+    post:
+      operationId: createRun
+      tags:
+        - Runtime
+      summary: Start an agent run
+      description: |
+        Creates a run and starts the model loop. `messages` must end with a
+        `user` message. With `agent`, the model, instructions and tools come
+        from that agent; fields in the request win, and toolsets are merged by
+        name. With `from`, the run begins with a copy of the history of another
+        one, up to an event; then `messages` may be left out when that history
+        ends with a user message.
+
+        Caller `tools` are executed by the caller: when the
+        model calls one, the run becomes `waiting` and reports the calls in
+        `pending_tool_calls`. `toolsets` adds the tools of named module
+        toolsets; they run inside the server and are named `<name>__<tool>`. The
+        `knowledge` toolset takes `{"collections":[...]}` and offers
+        `knowledge__search` and `knowledge__read`. The toolset `runs` belongs to
+        the engine: `runs__plan` shows the steps of the work, and `runs__ask`
+        asks the person, whose answer is sent as the result of the call.
+        `approve_tools` lists server tools that need a decision by the caller
+        before every call; `approve: changes` means every tool that changes
+        something.
+
+        With `stream: false` the 201 response is JSON with a `Location` header.
+        With `stream: true` the 201 response is a `text/event-stream` that
+        starts with event `run` whose `data` is the same JSON as the
+        non-streaming body, followed by the event types documented on
+        `GET /v1/runs/{id}/events`.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/SubjectID'
+        - $ref: '#/components/parameters/Limit'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRunRequest'
+      responses:
+        '201':
+          description: |
+            Run created. The `Location` header is `/v1/runs/{id}`. With
+            `stream: true` the body is a Server-Sent Events stream whose first
+            event is `run` with the run reference JSON as `data`.
+          headers:
+            Location:
+              description: URL of the new run.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunRef'
+            text/event-stream:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '502':
+          $ref: '#/components/responses/ToolServerUnavailable'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/runs/options:
+    get:
+      operationId: listOptions
+      tags:
+        - Runtime
+      summary: List what a run can use
+      description: |
+        Models and toolsets of this deployment. The first model is the default one.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/SubjectID'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: What a run can be started with.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunOptions'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/runs/files:
+    post:
+      operationId: uploadFile
+      tags:
+        - Runtime
+      summary: Upload a file for a message
+      description: |
+        Stores one file of at most 20 MB. Name its `id` in the `files` of a
+        message. A file that no message names within a day is removed, and one
+        that was sent is removed together with the last run that uses it.
+
+        A model that understands pictures sees png, jpeg, gif and webp files of
+        at most 5 MB. Every model reads text files of at most 100 KB. Of other
+        files it learns the name, type and size, and tools can read them.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/SubjectID'
+        - $ref: '#/components/parameters/Limit'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - file
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: The stored file.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/File'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/runs/files/{file}:
+    get:
+      operationId: getFile
+      tags:
+        - Runtime
+      summary: Download a file
+      description: Files are private to the person who sent them or whose run made them.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/SubjectID'
+        - $ref: '#/components/parameters/Limit'
+        - name: file
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: The content, with the name in `Content-Disposition`.
+          content:
+            '*/*':
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/runs/{id}:
+    get:
+      operationId: getRun
+      tags:
+        - Runtime
+      summary: Get a run's current state
+      description: |
+        Returns the stored state of a run. Runs are private to the person who
+        started them; another person in the same workspace receives 404.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/SubjectID'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/RunID'
+      responses:
+        '200':
+          description: Current stored state of the run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      operationId: deleteRun
+      tags:
+        - Runtime
+      summary: Stop a run and remove it
+      description: Removes the events and files of the run. Repeating it is no error.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/SubjectID'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/RunID'
+      responses:
+        '204':
+          description: The run is gone.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/runs/{id}/events:
+    get:
+      operationId: getRunEvents
+      tags:
+        - Runtime
+      summary: Replay and follow a run's events as Server-Sent Events
+      description: |
+        Streams a run's events as Server-Sent Events.
+
+        Stored events carry `id: <seq>` and one of these `event` types:
+
+        - `user` — stored user message: `{"content":"...","files":[...]}`.
+        - `assistant` — stored model reply, including `content`, any
+          `tool_calls`, `finish_reason`, `usage` and `duration_ms`.
+        - `tool` — stored tool result: `{"content":"...","tool_call_id":"..."}`.
+        - `approval` — stored decision about a server tool call:
+          `{"call_id":"...","approved":true}`.
+        - `later` — stored marker that a server tool call returns its result
+          through `POST /v1/runs/{id}/input`: `{"call_id":"..."}`.
+        - `compact` — stored context compaction step: `summary`, `messages`,
+          `usage`.
+        - `status` — stored status change; `data` contains `status` and, for a
+          failed run, `error`. The run is settled on `completed`, `failed` or
+          `cancelled`.
+
+        Live-only events have no `id` line:
+
+        - `delta` — `data` is `{"text": "..."}`; append it to the current answer.
+        - `retry` — `data` is `{"attempt": N}`; discard text streamed since the
+          last stored event before continuing.
+
+        Comment lines `: ping` are sent every 15 seconds.
+
+        The stream replays stored events after the cursor (default 0), then
+        follows live events until the run reaches `completed`, `failed` or
+        `cancelled`. The cursor is taken from the `Last-Event-ID` header when
+        present, otherwise from the `after` query parameter.
+
+        Live `delta` text is forwarded only while the instance running the run
+        can reach the instance serving this request (`NUEVOS_INTERNAL_URL`);
+        without it the stream still delivers every stored event in order.
+
+        Reconnect rule: if the stream closes early, reconnect to the same URL
+        with the last received event `id` in `Last-Event-ID` (or with
+        `after=<seq>`). The server replays stored events after that sequence
+        and continues live. `delta` and `retry` events are not stored and are
+        not replayed.
+
+        Example stream:
+
+        ```text
+        id: 1
+        event: user
+        data: {"content":"What is the weather in Paris?"}
+
+        id: 2
+        event: status
+        data: {"status":"running"}
+
+        event: delta
+        data: {"text":"Checking"}
+
+        event: retry
+        data: {"attempt":1}
+
+        event: delta
+        data: {"text":"Checking the weather."}
+
+        id: 3
+        event: assistant
+        data: {"content":"Checking the weather.","tool_calls":[{"id":"call_1","name":"weather","arguments":"{\"city\":\"Paris\"}"}],"finish_reason":"tool_calls","usage":{"input_tokens":120,"cached_tokens":0,"output_tokens":12},"duration_ms":640}
+
+        id: 4
+        event: status
+        data: {"status":"waiting"}
+
+        id: 5
+        event: tool
+        data: {"content":"18 C","tool_call_id":"call_1"}
+
+        id: 6
+        event: status
+        data: {"status":"running"}
+
+        id: 7
+        event: assistant
+        data: {"content":"It is 18 C.","finish_reason":"stop","usage":{"input_tokens":140,"cached_tokens":100,"output_tokens":8},"duration_ms":410}
+
+        id: 8
+        event: status
+        data: {"status":"completed"}
+        ```
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/SubjectID'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/RunID'
+        - $ref: '#/components/parameters/After'
+        - $ref: '#/components/parameters/LastEventID'
+      responses:
+        '200':
+          description: Server-Sent Events stream of stored and live run events.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/runs/{id}/input:
+    post:
+      operationId: inputRun
+      tags:
+        - Runtime
+      summary: Send tool results, approvals or a follow-up message to a run
+      description: |
+        Supplies what the run is waiting for, or adds a message. While the run
+        is `running` it accepts only a message, which the model sees before its
+        next step. Returns 409 `conflict` when a result or approval is not
+        awaited, or when a message arrives while the run waits for something
+        else.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/SubjectID'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/RunID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunInputRequest'
+      responses:
+        '202':
+          description: Input accepted; the run has resumed or stored the message.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunRef'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/runs/{id}/cancel:
+    post:
+      operationId: cancelRun
+      tags:
+        - Runtime
+      summary: Cancel a running run
+      description: |
+        Stops the model call or the tools in progress, on whichever instance
+        the run works, and answers when the run has stopped. If that takes more
+        than 3 seconds the answer still says `running` and the run stops later.
+        The call is idempotent on already settled runs. Open tool calls get a
+        result that says the run stopped.
+
+        A cancelled run accepts a new message through `POST /v1/runs/{id}/input`.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/SubjectID'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/RunID'
+      responses:
+        '202':
+          description: Cancellation requested or the run is already settled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunRef'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        `NUEVOS_API_KEY` for trusted backends. When OpenID Connect sign-in is
+        configured, browsers may use the session cookie instead.
+  parameters:
+    TenantID:
+      name: X-Tenant-ID
+      in: header
+      required: true
+      description: Tenant the caller acts for; 1 to 200 characters.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 200
+        example: demo
+    SubjectID:
+      name: X-Subject-ID
+      in: header
+      required: false
+      description: |
+        Person the backend acts for, with that person's rights in `X-Tenant-ID`.
+        Empty means the backend itself.
+      schema:
+        type: string
+        maxLength: 200
+        example: u_ann
+    Limit:
+      name: X-Limit
+      in: header
+      required: false
+      description: |
+        JSON object mapping permissions to `own` or `all`, for example
+        `{"knowledge:read":"all"}`. It only narrows the rights already held.
+      schema:
+        type: string
+        example: '{"knowledge:read":"all"}'
+    RunID:
+      name: id
+      in: path
+      required: true
+      description: Run identifier returned by `POST /v1/runs`.
+      schema:
+        type: string
+        minLength: 1
+    After:
+      name: after
+      in: query
+      required: false
+      description: |
+        Return stored events with a sequence number greater than this value
+        (default 0). Ignored when `Last-Event-ID` is present.
+      schema:
+        type: integer
+        format: int64
+        minimum: 0
+        default: 0
+    LastEventID:
+      name: Last-Event-ID
+      in: header
+      required: false
+      description: |
+        Sequence number of the last event received on a previous connection.
+        Takes precedence over `after`.
+      schema:
+        type: string
+        pattern: '^[0-9]+$'
+  responses:
+    BadRequest:
+      description: |
+        `no_images`: a picture for a model that cannot see. `invalid_request`: malformed JSON, an unknown field, a failed
+        validation rule, an invalid query or path parameter, or a missing or
+        invalid `X-Tenant-ID`, `X-Subject-ID` or `X-Limit`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: '`unauthorized`: missing or wrong API key, or not signed in.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: |
+        `forbidden`: the caller lacks a required permission such as
+        `runs:read` or `runs:write`. `not_a_member`: the person named by
+        `X-Subject-ID` is not a member of this tenant.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: |
+        `not_found`: the run does not exist for this tenant, or belongs to
+        another person.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: |
+        `conflict`: a tool result or approval is not
+        awaited, or a message arrived while tool results or approvals are
+        missing.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooLarge:
+      description: '`too_large`: the request body exceeds 32 MB.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Internal:
+      description: '`internal`: unexpected server error.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ToolServerUnavailable:
+      description: |
+        `tool_server_unavailable`: a requested toolset did not
+        answer, so its tools are unknown. No run was created.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ServiceUnavailable:
+      description: |
+        `database_unavailable` when the database cannot be reached, or
+        `shutting_down` while the instance is stopping and not accepting work.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    Health:
+      type: object
+      additionalProperties: false
+      required:
+        - ok
+      properties:
+        ok:
+          type: boolean
+          enum:
+            - true
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+              enum:
+                - invalid_request
+                - no_images
+                - unauthorized
+                - forbidden
+                - not_a_member
+                - not_found
+                - conflict
+                - too_large
+                - internal
+                - tool_server_unavailable
+                - shutting_down
+                - database_unavailable
+            message:
+              type: string
+    Message:
+      type: object
+      additionalProperties: false
+      required:
+        - role
+        - content
+      properties:
+        role:
+          type: string
+          enum:
+            - user
+            - assistant
+        content:
+          type: string
+          description: May be empty when the message has files.
+        files:
+          $ref: '#/components/schemas/FileIDs'
+    FileIDs:
+      type: array
+      description: Files from `POST /v1/runs/files`, only in a `user` message.
+      items:
+        type: string
+    File:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - type
+        - size
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+          description: Media type.
+        size:
+          type: integer
+          format: int64
+          description: Bytes.
+    RunOptions:
+      type: object
+      additionalProperties: false
+      required:
+        - models
+        - toolsets
+      properties:
+        models:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - name
+              - images
+            properties:
+              name:
+                type: string
+              images:
+                type: boolean
+                description: The model understands pictures.
+        toolsets:
+          type: array
+          items:
+            type: string
+    ToolDefinition:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          pattern: '^[a-zA-Z0-9_-]{1,64}$'
+          description: Unique tool name, 1 to 64 characters.
+        description:
+          type: string
+        parameters:
+          type: object
+          additionalProperties: true
+          description: JSON Schema object for the tool arguments.
+    Toolsets:
+      type: object
+      additionalProperties: true
+      description: |
+        Toolsets to offer for this run, keyed by toolset name. Each value is
+        the grant for that toolset, and `{}` means everything. The `knowledge`
+        toolset takes `{"collections": [...]}` and offers `knowledge__search` and
+        `knowledge__read` when the knowledge module is enabled.
+      example:
+        knowledge:
+          collections:
+            - docs
+    CreateRunRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        agent:
+          type: string
+          description: |
+            Agent from the module `agents` whose settings the run begins with. The
+            prompt then also says on which day the conversation began.
+        model:
+          type: string
+          description: Name of a model entry in the `runs` configuration. Without it the default model answers.
+        system:
+          type: string
+        messages:
+          type: array
+          description: Conversation so far; must end with a `user` message.
+          items:
+            $ref: '#/components/schemas/Message'
+        from:
+          type: object
+          additionalProperties: false
+          required:
+            - run
+            - after
+          description: Begin with the history of another run of the same person.
+          properties:
+            run:
+              type: string
+            after:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Sequence number of the last event to copy. Every call before it must have a result.
+        tools:
+          type: array
+          description: Caller-executed tools. Names must be unique.
+          items:
+            $ref: '#/components/schemas/ToolDefinition'
+        approve:
+          type: string
+          enum:
+            - changes
+          description: Ask before every server tool that changes something outside of the run.
+        approve_tools:
+          type: array
+          description: |
+            Server tools that need a decision by the caller before every call,
+            named as the model sees them: `<toolset>__<tool>`, such as
+            `knowledge__search`.
+            The run waits with `pending_approvals`.
+          items:
+            type: string
+            minLength: 1
+        toolsets:
+          $ref: '#/components/schemas/Toolsets'
+        max_turns:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 50
+          description: |
+            Maximum model calls per user message. The last one is told to
+            answer without tools; the run fails if the model calls one anyway.
+        stream:
+          type: boolean
+          default: false
+          description: Return the 201 response as an event stream starting with `run`.
+    RunStatus:
+      type: string
+      enum:
+        - running
+        - waiting
+        - completed
+        - failed
+        - cancelled
+      description: |
+        `waiting` means the model called tools that need the caller: a result
+        in `pending_tool_calls` or a decision in `pending_approvals`. A run that
+        is `completed`, `failed` or `cancelled` is idle and accepts a new
+        message.
+    RunRef:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - status
+        - last_seq
+      properties:
+        id:
+          type: string
+        status:
+          $ref: '#/components/schemas/RunStatus'
+        last_seq:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Sequence number of the last stored event.
+    ToolCall:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - arguments
+      properties:
+        id:
+          type: string
+          minLength: 1
+        name:
+          type: string
+        arguments:
+          type: string
+          description: 'JSON object text as produced by the model, "{}" when empty.'
+    RunError:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+          description: |
+            `model_http_error`: the provider refused the request.
+            `model_error`: the provider failed or the stream broke, also after
+            retries. `max_turns`: the turn limit was reached.
+            `compaction_failed`: the history could not be summarized.
+            `internal`: unexpected server error.
+        message:
+          type: string
+    Usage:
+      type: object
+      additionalProperties: false
+      required:
+        - input_tokens
+        - cached_tokens
+        - output_tokens
+      properties:
+        input_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+          description: All prompt tokens, including cached ones.
+        cached_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Prompt tokens read from the provider cache.
+        output_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Output tokens, including reasoning tokens.
+    RunView:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - status
+        - model
+        - usage
+        - created_at
+      properties:
+        id:
+          type: string
+        status:
+          $ref: '#/components/schemas/RunStatus'
+        model:
+          type: string
+        approve:
+          type: string
+          description: The `approve` that the run was started with.
+        output:
+          type: string
+          description: Text of the last assistant message while `completed` or `waiting`.
+        pending_tool_calls:
+          type: array
+          description: Tool calls still waiting for results while the run is `waiting`.
+          items:
+            $ref: '#/components/schemas/ToolCall'
+        pending_approvals:
+          type: array
+          description: Server tool calls that need a decision while the run is `waiting`.
+          items:
+            $ref: '#/components/schemas/ToolCall'
+        error:
+          $ref: '#/components/schemas/RunError'
+        usage:
+          $ref: '#/components/schemas/Usage'
+        created_at:
+          type: string
+          format: date-time
+    ToolResult:
+      type: object
+      additionalProperties: false
+      required:
+        - call_id
+        - content
+      properties:
+        call_id:
+          type: string
+          minLength: 1
+        content:
+          type: string
+    RunInputRequest:
+      type: object
+      additionalProperties: false
+      description: |
+        At least one property is required. The run goes on once every open
+        call has its result or decision; partial input is stored. A message is
+        rejected while any of them is still missing.
+      anyOf:
+        - required:
+            - message
+        - required:
+            - files
+        - required:
+            - tool_results
+        - required:
+            - approvals
+      properties:
+        message:
+          type: string
+          minLength: 1
+        files:
+          $ref: '#/components/schemas/FileIDs'
+        tool_results:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ToolResult'
+        approvals:
+          type: array
+          minItems: 1
+          description: A declined call does not run; the model is told so.
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - call_id
+              - approved
+            properties:
+              call_id:
+                type: string
+                minLength: 1
+              approved:
+                type: boolean
