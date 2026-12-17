@@ -1,0 +1,9 @@
+{
+  "opens": {
+    "head": { "shape": "actions", "props": {} },
+    "sidebar": { "shape": "sections", "props": {} }
+  },
+  "pages": [
+    { "area": "settings", "view": "General", "menu": { "title": "general", "icon": "Settings2", "group": "general", "order": 1 } }
+  ]
+}

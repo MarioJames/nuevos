@@ -1,0 +1,4 @@
+{
+  "app": { "path": "", "groups": ["resources", "apps"] },
+  "settings": { "path": "/settings", "groups": ["general", "agent", "system", "apps", "developer"] }
+}
