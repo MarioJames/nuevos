@@ -1,0 +1,10 @@
+{
+  "pages": [
+    {
+      "area": "settings",
+      "view": "Usage",
+      "needs": "read",
+      "menu": { "title": "title", "icon": "ChartColumn", "group": "system", "order": 3 }
+    }
+  ]
+}
