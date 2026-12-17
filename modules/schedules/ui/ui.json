@@ -1,0 +1,5 @@
+{
+  "pages": [
+    { "view": "Schedules", "needs": "read", "menu": { "title": "title", "icon": "CalendarClock", "group": "resources", "order": 2 } }
+  ]
+}
