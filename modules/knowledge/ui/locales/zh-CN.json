@@ -1,0 +1,21 @@
+{
+  "title": "知识库",
+  "description": "上传后，助理可以在对话中检索这些内容。",
+  "search": "搜索名称",
+  "name": "名称",
+  "status": "状态",
+  "updated": "更新时间",
+  "failed": "处理失败",
+  "processing": "处理中",
+  "ready": "可检索",
+  "upload": "上传文件",
+  "uploaded": "已上传，处理完成后即可检索",
+  "delete.title": "删除“{{name}}”",
+  "delete.content": "删除后助理将无法再检索到它，且不能恢复。",
+  "deleted": "已删除",
+  "tools.title": "知识库",
+  "tools.description": "在已上传的文件中查找答案",
+  "step.search": "在知识库查找“{{query}}”",
+  "step.read": "阅读《{{title}}》",
+  "step.reading": "阅读知识库文件"
+}

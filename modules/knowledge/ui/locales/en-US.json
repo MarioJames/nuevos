@@ -1,0 +1,21 @@
+{
+  "title": "Knowledge",
+  "description": "Agents can search what you upload here during a conversation.",
+  "search": "Search by name",
+  "name": "Name",
+  "status": "Status",
+  "updated": "Updated",
+  "failed": "Failed",
+  "processing": "Processing",
+  "ready": "Searchable",
+  "upload": "Upload files",
+  "uploaded": "Uploaded. You can search them once they are processed.",
+  "delete.title": "Delete “{{name}}”",
+  "delete.content": "Agents can no longer search it. This cannot be undone.",
+  "deleted": "Deleted",
+  "tools.title": "Knowledge base",
+  "tools.description": "Find answers in the uploaded files",
+  "step.search": "Searched the knowledge base for “{{query}}”",
+  "step.read": "Read “{{title}}”",
+  "step.reading": "Read a knowledge base file"
+}

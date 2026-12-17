@@ -1,0 +1,26 @@
+{
+  "pages": [
+    {
+      "view": "Files",
+      "needs": "read",
+      "menu": {
+        "title": "title",
+        "icon": "LibraryBig",
+        "group": "resources",
+        "order": 1
+      }
+    }
+  ],
+  "slots": [
+    {
+      "into": "chat.step",
+      "match": "knowledge__search",
+      "view": "Step"
+    },
+    {
+      "into": "chat.step",
+      "match": "knowledge__read",
+      "view": "Step"
+    }
+  ]
+}
