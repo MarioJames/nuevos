@@ -1,0 +1,9 @@
+{
+  "pages": [
+    { "area": "settings", "view": "Memory", "needs": "read", "menu": { "title": "title", "icon": "Brain", "group": "agent", "order": 2 } }
+  ],
+  "slots": [
+    { "into": "chat.step", "match": "memory__save", "view": "Step" },
+    { "into": "chat.step", "match": "memory__forget", "view": "Step" }
+  ]
+}
