@@ -1,0 +1,11 @@
+{
+  "entries": { "from": "entries", "needs": "read" },
+  "pages": [
+    { "view": "Plugins", "needs": "read", "menu": { "title": "title", "icon": "Blocks", "group": "resources", "order": 2 } },
+    { "view": "Plugin", "path": "/:name", "needs": "read" },
+    { "view": "Callback", "path": "/callback", "needs": "read" },
+    { "view": "App", "path": "/:name/app/*", "needs": "read" },
+    { "area": "settings", "view": "App", "path": "/:name/app/*", "needs": "read" }
+  ],
+  "slots": [{ "into": "chat.step", "match": "plugins__skill", "view": "Step" }]
+}
