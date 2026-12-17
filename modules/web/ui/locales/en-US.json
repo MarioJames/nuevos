@@ -1,0 +1,8 @@
+{
+  "tools.title": "Web search",
+  "tools.description": "Search the web and read its pages",
+  "search": "Search for “{{query}}”",
+  "found": "Found {{n}} results",
+  "read": "Read “{{title}}”",
+  "read.page": "Read page"
+}

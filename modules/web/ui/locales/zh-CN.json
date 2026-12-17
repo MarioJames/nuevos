@@ -1,0 +1,8 @@
+{
+  "tools.title": "联网搜索",
+  "tools.description": "搜索网页并阅读内容",
+  "search": "搜索“{{query}}”",
+  "found": "找到 {{n}} 条结果",
+  "read": "阅读“{{title}}”",
+  "read.page": "阅读网页"
+}

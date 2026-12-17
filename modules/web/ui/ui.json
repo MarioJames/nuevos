@@ -1,0 +1,14 @@
+{
+  "slots": [
+    {
+      "into": "chat.step",
+      "match": "web__search",
+      "view": "Search"
+    },
+    {
+      "into": "chat.step",
+      "match": "web__read",
+      "view": "Read"
+    }
+  ]
+}
