@@ -1,0 +1,11 @@
+{
+  "title": "通知",
+  "read.all": "全部标为已读",
+  "empty": "没有通知",
+  "failed": "通知暂时无法加载",
+  "retry": "重试",
+  "kind.waiting": "等待你处理",
+  "kind.done": "已完成",
+  "kind.failed": "未能完成",
+  "ago.now": "刚刚"
+}

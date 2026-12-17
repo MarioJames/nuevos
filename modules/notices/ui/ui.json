@@ -1,0 +1,5 @@
+{
+  "slots": [
+    { "into": "system.head", "view": "Bell", "needs": "read", "order": 1 }
+  ]
+}

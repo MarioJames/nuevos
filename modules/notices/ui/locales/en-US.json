@@ -1,0 +1,11 @@
+{
+  "title": "Notifications",
+  "read.all": "Mark all as read",
+  "empty": "No notifications",
+  "failed": "Notifications could not be loaded",
+  "retry": "Retry",
+  "kind.waiting": "Waiting for you",
+  "kind.done": "Completed",
+  "kind.failed": "Couldn't finish",
+  "ago.now": "Just now"
+}
