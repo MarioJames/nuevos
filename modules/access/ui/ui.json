@@ -1,0 +1,5 @@
+{
+  "pages": [
+    { "area": "settings", "view": "Account", "needs": "read", "menu": { "title": "title", "icon": "CircleUserRound", "group": "general", "order": 2 } }
+  ]
+}

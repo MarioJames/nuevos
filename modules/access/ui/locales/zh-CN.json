@@ -1,0 +1,8 @@
+{
+  "title": "账号",
+  "name": "姓名",
+  "email": "邮箱",
+  "workspace": "工作空间",
+  "leave": "退出登录",
+  "leave.failed": "退出失败，请重试"
+}
