@@ -1,0 +1,29 @@
+{
+  "slots": [
+    {
+      "into": "chat.step",
+      "match": "sandbox__run",
+      "view": "Step"
+    },
+    {
+      "into": "chat.step",
+      "match": "sandbox__read",
+      "view": "Step"
+    },
+    {
+      "into": "chat.step",
+      "match": "sandbox__write",
+      "view": "Step"
+    },
+    {
+      "into": "chat.step",
+      "match": "sandbox__edit",
+      "view": "Step"
+    },
+    {
+      "into": "chat.step",
+      "match": "sandbox__export",
+      "view": "Step"
+    }
+  ]
+}

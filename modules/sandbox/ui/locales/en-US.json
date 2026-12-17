@@ -1,0 +1,10 @@
+{
+  "tools.title": "Sandbox",
+  "tools.description": "Run commands, process and generate files in an isolated environment",
+  "tools.run": "Run command",
+  "tools.read": "Read {{path}}",
+  "tools.write": "Write {{path}}",
+  "tools.edit": "Edit {{path}}",
+  "tools.export": "Export {{count}} file(s)",
+  "tools.exit": "Exit code {{code}}"
+}

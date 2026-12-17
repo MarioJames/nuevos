@@ -1,0 +1,10 @@
+{
+  "tools.title": "沙箱",
+  "tools.description": "在隔离环境里运行命令、处理和生成文件",
+  "tools.run": "运行命令",
+  "tools.read": "读取 {{path}}",
+  "tools.write": "写入 {{path}}",
+  "tools.edit": "修改 {{path}}",
+  "tools.export": "导出 {{count}} 个文件",
+  "tools.exit": "退出代码 {{code}}"
+}
