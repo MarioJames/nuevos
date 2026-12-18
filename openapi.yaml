@@ -35,6 +35,8 @@ tags:
     description: Agent runs, served by Nuevos.
   - name: Health
     description: Public health check.
+  - name: Relay
+    description: Model relay for external agents that run with auth `api`.
 paths:
   /health:
     get:
@@ -67,6 +69,14 @@ paths:
         name. With `from`, the run begins with a copy of the history of another
         one, up to an event; then `messages` may be left out when that history
         ends with a user message.
+
+        With `external`, no nuevos model answers: every user message goes
+        to the named coding program on a device of the person, and its text,
+        tool steps and permission requests become ordinary run events.
+        `approve: changes` makes the program ask before it changes something,
+        and the decision arrives through the input endpoint as an approval.
+        An external run takes no `tools`, `toolsets`, `system`, `effort`,
+        `approve_tools` or message `files`.
 
         Caller `tools` are executed by the caller: when the
         model calls one, the run becomes `waiting` and reports the calls in
@@ -331,6 +341,13 @@ paths:
           through `POST /v1/runs/{id}/input`: `{"call_id":"..."}`.
         - `compact` — stored context compaction step: `summary`, `messages`,
           `usage`.
+        - `external` — stored marker that a turn of an external run began:
+          `turn` is its id and `seq` how far its events were read.
+        - `permission` — stored permission request of an external program:
+          `call_id`, `request`, `name` and `arguments`; the run is `waiting`
+          and the decision is sent as an approval for `call_id`.
+        - `session` — stored program session of an external run:
+          `{"session":"..."}`; the next message continues it.
         - `goal_check` — stored completion guard check that found the answer
           incomplete: `{"feedback":"...","source":"deliverable","usage":{...}}`.
           `source` is `deliverable` for the deterministic deliverable/file
@@ -521,6 +538,229 @@ paths:
           $ref: '#/components/responses/Internal'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /v1/runs/relay/anthropic/v1/messages:
+    post:
+      operationId: relayAnthropicMessages
+      tags:
+        - Relay
+      summary: Relay an Anthropic Messages request for an external run
+      description: |
+        For an external run with auth `api`, forwards an Anthropic Messages
+        request to the configured model's provider with the provider key and
+        upstream model id, streams the answer back unchanged and adds its
+        tokens to the run's relay usage. Authenticate with the run's relay
+        token: `Authorization: Bearer <token>` or `x-api-key: <token>`. The
+        token works for 24 hours and stops when the run settles. Only an
+        Anthropic model is accepted, otherwise 400 `wrong_protocol`. Errors
+        use the Anthropic error shape.
+      security:
+        - relayBearer: []
+        - relayTokenHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: The provider's answer, unchanged. Server-Sent Events are flushed as they arrive.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+            text/event-stream:
+              schema:
+                type: string
+        '400':
+          description: "`invalid_request` or `wrong_protocol` (the model's protocol is not `anthropic`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnthropicErrorResponse'
+        '401':
+          description: Missing, unknown or expired run token, or the token's run has settled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnthropicErrorResponse'
+        '413':
+          description: '`too_large`: the request body exceeds 32 MB.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnthropicErrorResponse'
+  /v1/runs/relay/anthropic/v1/models:
+    get:
+      operationId: relayAnthropicModels
+      tags:
+        - Relay
+      summary: List the model of an Anthropic relay token
+      description: Answers the one nuevos model that the run's relay token reaches.
+      security:
+        - relayBearer: []
+        - relayTokenHeader: []
+      responses:
+        '200':
+          description: The one model, in the Anthropic models shape.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          description: "`wrong_protocol`: the token's model is not an Anthropic model."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnthropicErrorResponse'
+        '401':
+          description: Missing, unknown or expired run token, or the token's run has settled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnthropicErrorResponse'
+  /v1/runs/relay/openai/v1/responses:
+    post:
+      operationId: relayOpenAIResponses
+      tags:
+        - Relay
+      summary: Relay an OpenAI Responses request for an external run
+      description: |
+        For an external run with auth `api`, forwards an OpenAI Responses
+        request to the configured model's provider with the provider key and
+        upstream model id, streams the answer back unchanged and adds its
+        tokens to the run's relay usage. Authenticate with the run's relay
+        token: `Authorization: Bearer <token>` or `x-api-key: <token>`. The
+        token works for 24 hours and stops when the run settles. Only a model
+        with the `responses` protocol is accepted, otherwise 400
+        `wrong_protocol`. Errors use the OpenAI error shape.
+      security:
+        - relayBearer: []
+        - relayTokenHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: The provider's answer, unchanged. Server-Sent Events are flushed as they arrive.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+            text/event-stream:
+              schema:
+                type: string
+        '400':
+          description: "`invalid_request` or `wrong_protocol` (the model's protocol is not `responses`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAIErrorResponse'
+        '401':
+          description: Missing, unknown or expired run token, or the token's run has settled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAIErrorResponse'
+        '413':
+          description: '`too_large`: the request body exceeds 32 MB.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAIErrorResponse'
+  /v1/runs/relay/openai/v1/chat/completions:
+    post:
+      operationId: relayOpenAIChatCompletions
+      tags:
+        - Relay
+      summary: Relay an OpenAI chat completions request for an external run
+      description: |
+        For an external run with auth `api`, forwards an OpenAI chat
+        completions request to the configured model's provider with the
+        provider key and upstream model id, adds `stream_options.include_usage`
+        when the request streams, streams the answer back unchanged and adds
+        its tokens to the run's relay usage. Authenticate with the run's relay
+        token: `Authorization: Bearer <token>` or `x-api-key: <token>`. The
+        token works for 24 hours and stops when the run settles. Only a model
+        with the `chat` protocol is accepted, otherwise 400 `wrong_protocol`.
+        Errors use the OpenAI error shape.
+      security:
+        - relayBearer: []
+        - relayTokenHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: The provider's answer, unchanged. Server-Sent Events are flushed as they arrive.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+            text/event-stream:
+              schema:
+                type: string
+        '400':
+          description: "`invalid_request` or `wrong_protocol` (the model's protocol is not `chat`)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAIErrorResponse'
+        '401':
+          description: Missing, unknown or expired run token, or the token's run has settled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAIErrorResponse'
+        '413':
+          description: '`too_large`: the request body exceeds 32 MB.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAIErrorResponse'
+  /v1/runs/relay/openai/v1/models:
+    get:
+      operationId: relayOpenAIModels
+      tags:
+        - Relay
+      summary: List the model of an OpenAI relay token
+      description: Answers the one nuevos model that the run's relay token reaches.
+      security:
+        - relayBearer: []
+        - relayTokenHeader: []
+      responses:
+        '200':
+          description: The one model, in the OpenAI models shape.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          description: "`wrong_protocol`: the token's model is an Anthropic model."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAIErrorResponse'
+        '401':
+          description: Missing, unknown or expired run token, or the token's run has settled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAIErrorResponse'
 components:
   securitySchemes:
     bearerAuth:
@@ -529,6 +769,15 @@ components:
       description: |
         The API key (secret `platform` / `api_key`) for trusted backends. When OpenID Connect sign-in is
         configured, browsers may use the session cookie instead.
+    relayBearer:
+      type: http
+      scheme: bearer
+      description: "The run token from an external run's relay, sent as `Authorization: Bearer <token>`."
+    relayTokenHeader:
+      type: apiKey
+      in: header
+      name: x-api-key
+      description: The same run token, for programs that send it as `x-api-key`.
   parameters:
     TenantID:
       name: X-Tenant-ID
@@ -702,6 +951,49 @@ components:
                 - database_unavailable
             message:
               type: string
+    AnthropicErrorResponse:
+      type: object
+      required:
+        - type
+        - error
+      properties:
+        type:
+          type: string
+          enum:
+            - error
+        error:
+          type: object
+          required:
+            - type
+            - message
+          properties:
+            type:
+              type: string
+              description: '`authentication_error`, `invalid_request_error`, `request_too_large` or `api_error`.'
+            code:
+              type: string
+              description: '`wrong_protocol`, `too_large`, or another code when present.'
+            message:
+              type: string
+    OpenAIErrorResponse:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - type
+            - message
+          properties:
+            type:
+              type: string
+              description: '`authentication_error`, `invalid_request_error`, `request_too_large` or `api_error`.'
+            code:
+              type: string
+              description: '`wrong_protocol`, `too_large`, or another code when present.'
+            message:
+              type: string
     Message:
       type: object
       additionalProperties: false
@@ -760,6 +1052,7 @@ components:
               - name
               - images
               - effort
+              - protocol
             properties:
               name:
                 type: string
@@ -769,6 +1062,13 @@ components:
               effort:
                 type: string
                 description: Effort configured for this model, or empty when none is.
+              protocol:
+                type: string
+                enum:
+                  - anthropic
+                  - chat
+                  - responses
+                description: Protocol of the model, for choosing one an external program can use.
         toolsets:
           type: array
           items:
@@ -904,6 +1204,48 @@ components:
             configured, a model-backed check after a few turns with tool calls;
             `always` always runs the model-backed check; `off` disables the
             guard.
+        external:
+          $ref: '#/components/schemas/ExternalAgent'
+    ExternalAgent:
+      type: object
+      additionalProperties: false
+      required:
+        - program
+        - device
+        - dir
+        - auth
+      description: |
+        Run on a coding program on a device of the person instead of on a
+        nuevos model. `model` is required with `auth: api` and must name a
+        model whose protocol fits the program: `claude-code` needs
+        `anthropic`, `codex` needs `responses`, `opencode` takes `anthropic`,
+        `chat` or `responses`, and `antigravity` only runs with
+        `subscription`. The run's model is the program name with
+        `subscription` and the named model with `api`.
+      properties:
+        program:
+          type: string
+          enum:
+            - claude-code
+            - codex
+            - opencode
+            - antigravity
+        device:
+          type: string
+          minLength: 1
+          description: Id of a device paired by the person.
+        dir:
+          type: string
+          minLength: 1
+          description: Working directory on the device, absolute or starting with `~`.
+        auth:
+          type: string
+          enum:
+            - subscription
+            - api
+        model:
+          type: string
+          description: Name of a model in the `runs` configuration, only with auth api.
     RunStatus:
       type: string
       enum:
@@ -965,6 +1307,8 @@ components:
             `model_error`: the provider failed or the stream broke, also after
             retries. `max_turns`: the turn limit was reached.
             `compaction_failed`: the history could not be summarized.
+            `external_<code>`: an external program failed, for example
+            `external_offline` or `external_not_logged_in`.
             `internal`: unexpected server error.
         message:
           type: string
@@ -1021,8 +1365,9 @@ components:
         pending_approvals:
           type: array
           description: |
-            Server tool calls that need a decision while the run is `waiting`.
-            It also lists undecided deferred calls while the run is `running`.
+            Server tool calls that need a decision while the run is `waiting`,
+            and permission requests of an external program. It also lists
+            undecided deferred calls while the run is `running`.
           items:
             $ref: '#/components/schemas/ToolCall'
         error:

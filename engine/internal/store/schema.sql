@@ -66,3 +66,17 @@ CREATE TABLE runs.run_files (
 );
 
 CREATE INDEX run_files_file_id_idx ON runs.run_files (file_id);
+
+-- The token an external program uses to reach a model through the relay. One
+-- row per run; the token itself is not stored, only its SHA-256.
+CREATE TABLE runs.relays (
+  run_id text PRIMARY KEY REFERENCES runs.runs (id) ON DELETE CASCADE,
+  tenant text NOT NULL,
+  subject text NOT NULL,
+  model text NOT NULL,
+  token_hash bytea NOT NULL UNIQUE,
+  expires_at timestamptz NOT NULL,
+  input_tokens bigint NOT NULL DEFAULT 0,
+  cached_tokens bigint NOT NULL DEFAULT 0,
+  output_tokens bigint NOT NULL DEFAULT 0
+);

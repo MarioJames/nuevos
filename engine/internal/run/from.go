@@ -47,6 +47,12 @@ func (e *Engine) history(ctx context.Context, cfg Config, from From) ([]draft, e
 				d.Replay = nil
 			}
 			out = append(out, draft{ev.Type, d})
+		case sessionEvent: // the copy continues the program session, not its turn
+			var d sessionData
+			if err := json.Unmarshal(ev.Data, &d); err != nil {
+				return nil, err
+			}
+			out = append(out, draft{ev.Type, sessionData{Session: d.Session}})
 		case userEvent, toolEvent, compactEvent, noticeEvent, goalCheckEvent:
 			out = append(out, draft{ev.Type, ev.Data})
 		case deferredEvent: // its approval stays with the other run

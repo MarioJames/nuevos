@@ -54,6 +54,8 @@ type Options struct {
 	Rights func(context.Context, server.Identity) (*server.Rights, error)
 	// Publish records a fact of the engine for the modules that receive it.
 	Publish module.Publish
+	// Offers holds the services of the modules, such as module.External.
+	Offers *module.Offers
 }
 
 // worker identifies one loop. A run can wait and start its next loop before the
@@ -76,6 +78,10 @@ type Engine struct {
 	working  map[string]*worker       // leased by this process
 	closing  bool
 	active   sync.WaitGroup
+
+	// relayForFn and relayUsageFn replace relayFor and relayUsage in tests.
+	relayForFn   func(ctx context.Context, runID string, cfg Config) (*module.ExternalRelay, error)
+	relayUsageFn func(ctx context.Context, runID string) (store.Usage, error)
 }
 
 func NewEngine(st *store.Store, opts Options) *Engine {
@@ -211,6 +217,11 @@ func (e *Engine) Input(ctx context.Context, tenant, id string, in Input) (Status
 		return "", 0, err
 	}
 	defer e.active.Done()
+	if len(in.Files) > 0 {
+		if external, err := e.IsExternal(ctx, tenant, id); err == nil && external {
+			return "", 0, server.Invalid("this agent cannot read attached files")
+		}
+	}
 	queueable := len(in.ToolResults) == 0
 	seen := map[string]bool{}
 	for _, a := range in.Approvals {
@@ -249,6 +260,14 @@ func (e *Engine) Input(ctx context.Context, tenant, id string, in Input) (Status
 			e.forget(s)
 			continue
 		}
+		if cached && status == Running && refused {
+			// A cached running copy can be stale too: another instance may
+			// have settled the run while this one still shows it working.
+			if row, rerr := e.store.Run(ctx, tenant, id); rerr == nil && Status(row.Status) != Running {
+				e.forget(s)
+				continue
+			}
+		}
 		if queueable && status == Running && refused {
 			continue // it began to work just now
 		}
@@ -261,6 +280,9 @@ func (e *Engine) input(ctx context.Context, s *session, in Input) (Status, int64
 	defer s.mu.Unlock()
 	if s.status == Running {
 		return s.status, s.seq, &StateError{"run is still working"}
+	}
+	if s.cfg.External != nil {
+		return e.inputExternal(ctx, s, in)
 	}
 	var drafts []draft
 	answered := map[string]bool{}
@@ -369,6 +391,14 @@ func (e *Engine) Cancel(ctx context.Context, tenant, id string) (Status, int64, 
 			}
 			s.mu.Lock()
 			if s.status == Waiting {
+				// A waiting external turn is stopped on its device first. The
+				// call is bounded, so a device that never answers cannot hold
+				// the cancel past the deadline of this path.
+				if cp := e.externalCancel(s); cp != nil {
+					cctx, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+					_ = cp(cctx)
+					stop()
+				}
 				err = e.commit(ctx, s, s.closing(StatusData{Status: Cancelled}))
 			}
 			s.mu.Unlock()
@@ -563,8 +593,10 @@ func (e *Engine) load(ctx context.Context, tenant, id string) (*session, error) 
 	if err := json.Unmarshal(row.Config, &cfg); err != nil {
 		return nil, err
 	}
-	if !e.HasModel(cfg.Model) {
-		return nil, &StateError{fmt.Sprintf("model %q is no longer configured", cfg.Model)}
+	if cfg.External == nil || cfg.External.Auth == module.AuthAPI {
+		if !e.HasModel(cfg.Model) {
+			return nil, &StateError{fmt.Sprintf("model %q is no longer configured", cfg.Model)}
+		}
 	}
 	events, err := e.store.Events(ctx, id, 0)
 	if err != nil {

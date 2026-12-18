@@ -48,16 +48,77 @@ func (e *Engine) View(ctx context.Context, tenant, id string) (View, error) {
 			return v, err
 		}
 		v.Output = m.Content
-		if v.Status == Waiting {
+		if v.Status == Waiting && cfg.External == nil {
 			if err := e.addPending(ctx, &v, &cfg, seq, m.ToolCalls); err != nil {
 				return v, err
 			}
 		}
 	}
+	if cfg.External != nil {
+		if v.Status == Running || v.Status == Waiting {
+			return v, e.addExternalPending(ctx, &v)
+		}
+		return v, nil
+	}
 	if v.Status == Running || v.Status == Waiting {
 		return v, e.addDeferred(ctx, &v)
 	}
 	return v, nil
+}
+
+// addExternalPending lists the calls of an external run whose program waits
+// for the person's decision and has not got a result yet.
+func (e *Engine) addExternalPending(ctx context.Context, v *View) error {
+	events, err := e.store.EventsOf(ctx, v.ID, assistantEvent, toolEvent, permissionEvent, approvalEvent)
+	if err != nil {
+		return err
+	}
+	calls := map[string]llm.ToolCall{}
+	var waiting []string
+	unwait := func(id string) {
+		waiting = slices.DeleteFunc(waiting, func(w string) bool { return w == id })
+	}
+	for _, ev := range events {
+		switch ev.Type {
+		case assistantEvent:
+			var d assistantData
+			if err := json.Unmarshal(ev.Data, &d); err != nil {
+				return err
+			}
+			for _, c := range d.ToolCalls {
+				calls[c.ID] = c
+			}
+		case toolEvent:
+			var d struct {
+				ToolCallID string `json:"tool_call_id"`
+			}
+			if err := json.Unmarshal(ev.Data, &d); err != nil {
+				return err
+			}
+			unwait(d.ToolCallID)
+		case permissionEvent:
+			var d permissionData
+			if err := json.Unmarshal(ev.Data, &d); err != nil {
+				return err
+			}
+			if _, ok := calls[d.CallID]; !ok {
+				calls[d.CallID] = llm.ToolCall{ID: d.CallID, Name: d.Name, Arguments: d.Arguments}
+			}
+			if !slices.Contains(waiting, d.CallID) {
+				waiting = append(waiting, d.CallID)
+			}
+		case approvalEvent:
+			var d Approval
+			if err := json.Unmarshal(ev.Data, &d); err != nil {
+				return err
+			}
+			unwait(d.CallID)
+		}
+	}
+	for _, id := range waiting {
+		v.PendingApprovals = append(v.PendingApprovals, calls[id])
+	}
+	return nil
 }
 
 // addDeferred adds the deferred calls that wait for a decision.

@@ -211,6 +211,104 @@ type Agents interface {
 	Agent(ctx context.Context, by server.Identity, id string) (json.RawMessage, error)
 }
 
+// External runs coding programs (Claude Code, Codex, OpenCode, Antigravity) on
+// a person's own devices, one turn of a conversation at a time. The module
+// devices offers it; the engine drives a run with it when the agent says so.
+type External interface {
+	// Begin starts one turn on the device. The caller chooses id, which makes
+	// Begin repeatable: a second Begin with the same id starts nothing. The
+	// device must belong to by.Subject, else a *server.Error 404. An offline
+	// device is not an error here: the turn's first event then is an error
+	// event with the code "offline".
+	Begin(ctx context.Context, by server.Identity, id string, turn ExternalTurn) error
+	// Events returns the events of turn id with Seq > after, in order. It waits
+	// up to wait for at least one and returns none when wait passes or ctx
+	// ends. The last event of a finished turn has the type "done" or "error".
+	Events(ctx context.Context, by server.Identity, id string, after int64, wait time.Duration) ([]ExternalEvent, error)
+	// Decide answers the permission request of turn id. Repeatable; an answer
+	// for a finished turn is ignored.
+	Decide(ctx context.Context, by server.Identity, id, request string, allow bool) error
+	// Cancel stops turn id on the device. Repeatable.
+	Cancel(ctx context.Context, by server.Identity, id string) error
+}
+
+// Programs an external turn can run, and how it reaches a model.
+const (
+	ProgramClaudeCode  = "claude-code"
+	ProgramCodex       = "codex"
+	ProgramOpenCode    = "opencode"
+	ProgramAntigravity = "antigravity"
+
+	AuthSubscription = "subscription" // the program's own sign-in on the device
+	AuthAPI          = "api"          // a model of nuevos, through the relay
+)
+
+// ExternalTurn is one message to a program on a device.
+type ExternalTurn struct {
+	Program string `json:"program"`
+	Device  string `json:"device"`
+	Dir     string `json:"dir"`               // absolute or starting with ~
+	Session string `json:"session,omitempty"` // the program's session to continue; "" starts one
+	Message string `json:"message"`
+	// Ask: the program asks before it changes anything and waits for Decide.
+	// Without it the program runs without asking.
+	Ask   bool           `json:"ask"`
+	Auth  string         `json:"auth"`
+	Relay *ExternalRelay `json:"relay,omitempty"` // with AuthAPI only
+}
+
+// ExternalRelay is how a program reaches a model of nuevos. The token works
+// until the run settles; the real key of the provider stays on the server.
+type ExternalRelay struct {
+	// BaseURL is a path such as /v1/runs/relay/anthropic; the device puts the
+	// address of the server it is connected to in front of it.
+	BaseURL  string `json:"base_url"`
+	Token    string `json:"token"`
+	Model    string `json:"model"`
+	Protocol string `json:"protocol"` // anthropic | chat | responses
+}
+
+// Types of ExternalEvent.
+const (
+	ExternalText       = "text"       // Text: a piece of the answer
+	ExternalTool       = "tool"       // ID, Name, Input: the program calls a tool
+	ExternalResult     = "result"     // ID, Output, Failed: what the tool returned
+	ExternalPermission = "permission" // Request, ID, Name, Input: the program asks before a tool call
+	ExternalSession    = "session"    // Session: the program's session, to continue it later
+	ExternalDone       = "done"       // Text, tokens: the turn ended; Text is the whole final answer
+	ExternalError      = "error"      // Code, Message: the turn ended without an answer
+)
+
+// Codes of an ExternalError event.
+const (
+	ExternalOffline      = "offline"
+	ExternalNotInstalled = "not_installed"
+	ExternalNotLoggedIn  = "not_logged_in"
+	ExternalBadDir       = "bad_dir"
+	ExternalCancelled    = "cancelled"
+	ExternalFailed       = "failed"
+)
+
+// ExternalEvent is one thing that happened in an external turn. The device
+// numbers them from 1 without gaps.
+type ExternalEvent struct {
+	Seq          int64  `json:"seq"`
+	Type         string `json:"type"`
+	Text         string `json:"text,omitempty"`
+	ID           string `json:"id,omitempty"`    // the program's id of the tool call
+	Name         string `json:"name,omitempty"`  // the tool as the program names it: Bash, Edit, …
+	Input        string `json:"input,omitempty"` // the tool's arguments as JSON text
+	Output       string `json:"output,omitempty"`
+	Failed       bool   `json:"failed,omitempty"`
+	Request      string `json:"request,omitempty"` // answer it with Decide
+	Session      string `json:"session,omitempty"`
+	Code         string `json:"code,omitempty"`
+	Message      string `json:"message,omitempty"` // for the person; the program's own words when it has them
+	InputTokens  int64  `json:"input_tokens,omitempty"`
+	CachedTokens int64  `json:"cached_tokens,omitempty"`
+	OutputTokens int64  `json:"output_tokens,omitempty"`
+}
+
 // File belongs to a run: a person sent it, or a tool made it.
 type File struct {
 	ID   string `json:"id"`

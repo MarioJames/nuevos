@@ -87,6 +87,9 @@ func (e *Engine) work(ctx context.Context, s *session, resumed bool) (err error)
 			err = &failure{Error{"internal", "internal error"}}
 		}
 	}()
+	if s.cfg.External != nil {
+		return e.workExternal(ctx, s, resumed)
+	}
 	for ; ; resumed = false {
 		if err := e.runServerTools(ctx, s, resumed); err != nil {
 			return err

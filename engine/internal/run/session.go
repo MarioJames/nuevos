@@ -30,14 +30,17 @@ func (s Status) Settled() bool { return s == Completed || s == Failed || s == Ca
 
 // Durable event types. Message events are named after the message role.
 const (
-	userEvent      = "user"
-	assistantEvent = "assistant"
-	toolEvent      = "tool"
-	approvalEvent  = "approval"
-	laterEvent     = "later" // a server tool will deliver its result through Input
-	compactEvent   = "compact"
-	goalCheckEvent = "goal_check"
-	StatusEvent    = "status"
+	userEvent       = "user"
+	assistantEvent  = "assistant"
+	toolEvent       = "tool"
+	approvalEvent   = "approval"
+	laterEvent      = "later" // a server tool will deliver its result through Input
+	compactEvent    = "compact"
+	sessionEvent    = "session"    // the program session of an external run
+	permissionEvent = "permission" // a program of an external run asks for a decision
+	externalEvent   = "external"   // an external turn began; marks its progress
+	goalCheckEvent  = "goal_check"
+	StatusEvent     = "status"
 )
 
 // Live event types. They have no sequence number and are not stored.
@@ -60,6 +63,18 @@ type Config struct {
 	Approve     string                     `json:"approve,omitempty"` // as asked for, the tools say which
 	Goal        string                     `json:"goal,omitempty"`
 	GoalCheck   string                     `json:"goal_check,omitempty"`
+	// External: every message goes to a coding program on a device of By, and
+	// Model is the program (subscription) or the nuevos model it reaches (api).
+	External *External `json:"external,omitempty"`
+}
+
+// External is how an agent runs on a device instead of on a model of nuevos.
+type External struct {
+	Program string `json:"program"` // module.Program…
+	Device  string `json:"device"`
+	Dir     string `json:"dir"`
+	Auth    string `json:"auth"`            // module.Auth…
+	Model   string `json:"model,omitempty"` // a name in runs.models, with module.AuthAPI only
 }
 
 type ServerTool struct {
@@ -103,6 +118,44 @@ type assistantData struct {
 	FinishReason string      `json:"finish_reason"`
 	Usage        store.Usage `json:"usage"`
 	DurationMS   int64       `json:"duration_ms"`
+	// ExternalTurn and ExternalSeq mark how far an external turn was read
+	// when this event was stored, so another instance resumes after it.
+	ExternalTurn string `json:"external_turn,omitempty"`
+	ExternalSeq  int64  `json:"external_seq,omitempty"`
+}
+
+// sessionData is the program session an external run continues with.
+type sessionData struct {
+	Session      string `json:"session"`
+	ExternalTurn string `json:"external_turn,omitempty"`
+	ExternalSeq  int64  `json:"external_seq,omitempty"`
+}
+
+// permissionData is a permission request of a program on a device.
+type permissionData struct {
+	CallID       string `json:"call_id"`
+	Request      string `json:"request"`
+	Name         string `json:"name,omitempty"`
+	Arguments    string `json:"arguments,omitempty"`
+	ExternalTurn string `json:"external_turn,omitempty"`
+	ExternalSeq  int64  `json:"external_seq,omitempty"`
+}
+
+// externalData marks that a turn of an external run began on its device.
+type externalData struct {
+	Turn    string `json:"turn"`
+	Seq     int64  `json:"seq"`
+	UserSeq int64  `json:"user_seq,omitempty"`
+	Session string `json:"session,omitempty"`
+}
+
+// externalPermit is a permission request that waits for the person.
+type externalPermit struct {
+	CallID    string
+	Request   string
+	Name      string
+	Arguments string
+	Turn      string
 }
 
 type compactData struct {
@@ -171,6 +224,18 @@ type session struct {
 	relayMu         sync.Mutex // serializes the relay publishes of this run
 	relayText       string     // delta text that has not gone to the relay yet
 	relayLast       time.Time  // when delta text was last sent to the relay
+
+	// External turn state, folded from the stored events of an external run.
+	extSession  string                    // program session to continue, from session events
+	extTurn     string                    // id of the turn that is running or ran last
+	extActive   bool                      // extTurn began and has not settled yet
+	extSeq      int64                     // last external event seq stored with a run event
+	extPending  map[string]externalPermit // permission requests that wait for a decision
+	extSeen     map[string]bool           // tool call ids already stored in extTurn
+	extUserSeq  int64                     // seq of the user message that waits for its turn
+	extUserText string                    // text of that message
+	extUserFile bool                      // that message named files
+	extRelay    store.Usage               // relay usage already recorded for this run
 }
 
 // allTools is every tool the model sees, the caller's and the server's.
@@ -183,10 +248,28 @@ func (c *Config) allTools() []llm.Tool {
 }
 
 func newSession(id, tenant string, cfg Config, model llm.Model) *session {
-	s := &session{id: id, tenant: tenant, cfg: cfg, proto: model.Protocol, images: model.Images, tools: model.Protocol.EncodeTools(cfg.allTools()), choices: map[string]bool{}, callNames: map[string]string{}}
+	proto := model.Protocol
+	if proto == nil {
+		proto = llm.Chat{} // an external run with a subscription has no nuevos model
+	}
+	s := &session{id: id, tenant: tenant, cfg: cfg, proto: proto, images: model.Images, tools: proto.EncodeTools(cfg.allTools()), choices: map[string]bool{}, extPending: map[string]externalPermit{}, extSeen: map[string]bool{}, callNames: map[string]string{}}
 	s.base = int64(len(cfg.System)+len(s.tools)) / 3
 	s.tokens = s.base
 	return s
+}
+
+// foldExternal records how far the turn turn was read at a stored event.
+func (s *session) foldExternal(turn string, seq int64) {
+	if turn == "" {
+		return
+	}
+	if s.extTurn != turn {
+		s.extTurn, s.extSeen = turn, map[string]bool{}
+	}
+	s.extActive = true
+	if seq > s.extSeq {
+		s.extSeq = seq
+	}
 }
 
 // apply folds one event. Live commits and reloads both go through here.
@@ -206,11 +289,43 @@ func (s *session) fold(e store.Event) error {
 			return err
 		}
 		s.status = d.Status
+		if d.Status.Settled() {
+			s.extActive = false
+		}
+	case sessionEvent:
+		var d sessionData
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return err
+		}
+		s.extSession = d.Session
+		s.foldExternal(d.ExternalTurn, d.ExternalSeq)
+	case permissionEvent:
+		var d permissionData
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return err
+		}
+		if s.extPending == nil {
+			s.extPending = map[string]externalPermit{}
+		}
+		s.extPending[d.CallID] = externalPermit{CallID: d.CallID, Request: d.Request, Name: d.Name, Arguments: d.Arguments, Turn: d.ExternalTurn}
+		s.foldExternal(d.ExternalTurn, d.ExternalSeq)
+	case externalEvent:
+		var d externalData
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return err
+		}
+		s.extTurn, s.extSeq, s.extActive = d.Turn, d.Seq, true
+		s.extPending, s.extSeen = map[string]externalPermit{}, map[string]bool{}
+		s.extUserSeq, s.extUserText, s.extUserFile = 0, "", false
+		if d.Session != "" {
+			s.extSession = d.Session
+		}
 	case approvalEvent:
 		var d Approval
 		if err := json.Unmarshal(e.Data, &d); err != nil {
 			return err
 		}
+		delete(s.extPending, d.CallID)
 		if _, open := s.openCall(d.CallID); open {
 			s.choices[d.CallID] = d.Approved
 		} else {
@@ -273,6 +388,7 @@ func (s *session) fold(e store.Event) error {
 		s.history = append(s.history, h)
 		s.tokens += h.tokens()
 		s.turns = 0
+		s.extUserSeq, s.extUserText, s.extUserFile = e.Seq, d.Content, len(d.Files) > 0
 		s.goalChecks = 0
 		s.lastUserText = d.Content
 		s.turnToolCalls = 0
@@ -298,9 +414,13 @@ func (s *session) fold(e store.Event) error {
 		h := entry{role: e.Type, enc: s.proto.Encode(d.Message), msg: d.Message}
 		s.history = append(s.history, h)
 		s.tokens += h.tokens()
+		s.foldExternal(d.ExternalTurn, d.ExternalSeq)
 		switch e.Type {
 		case assistantEvent:
 			s.turns++
+			if d.FinishReason == "stop" && d.ExternalTurn != "" {
+				s.extActive = false // the final answer of an external turn
+			}
 			if s.callNames == nil {
 				s.callNames = map[string]string{}
 			}
@@ -309,11 +429,25 @@ func (s *session) fold(e store.Event) error {
 			}
 			s.allowed, s.later = map[string]bool{}, map[string]bool{}
 			s.pending = append(s.pending, d.ToolCalls...)
+			if s.cfg.External != nil {
+				if s.extSeen == nil {
+					s.extSeen = map[string]bool{}
+				}
+				for _, c := range d.ToolCalls {
+					s.extSeen[c.ID] = true
+				}
+				if s.cfg.External.Auth == "api" {
+					s.extRelay.InputTokens += d.Usage.InputTokens
+					s.extRelay.CachedTokens += d.Usage.CachedTokens
+					s.extRelay.OutputTokens += d.Usage.OutputTokens
+				}
+			}
 			if d.Usage.InputTokens > 0 { // the provider's count beats the estimate
 				s.tokens = d.Usage.InputTokens + d.Usage.OutputTokens
 			}
 		case toolEvent:
 			s.pending = slices.DeleteFunc(s.pending, func(c llm.ToolCall) bool { return c.ID == d.ToolCallID })
+			delete(s.extPending, d.ToolCallID)
 			name := s.callNames[d.ToolCallID]
 			ok := !strings.HasPrefix(d.Content, "Error: ")
 			s.turnToolCalls++

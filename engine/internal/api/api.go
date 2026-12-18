@@ -47,6 +47,9 @@ var _ module.RunActions = (*service)(nil)
 
 // New also offers the module.Runner, module.Files and module.Models of this engine.
 func New(st *store.Store, engine *run.Engine, srv *server.Server, offers *module.Offers) http.Handler {
+	if engine.Offers == nil {
+		engine.Options.Offers = offers
+	}
 	s := &service{st, engine, offers, srv.Who, srv.Rights, make(chan struct{}, 2*runtime.GOMAXPROCS(0))}
 	offers.Add(s)
 	mux := http.NewServeMux()
@@ -72,6 +75,7 @@ func New(st *store.Store, engine *run.Engine, srv *server.Server, offers *module
 	})
 	mux.HandleFunc("POST /v1/runs/{id}/input", s.may("write", s.postInput))
 	mux.HandleFunc("POST /v1/runs/{id}/cancel", s.may("write", s.cancelRun))
+	s.relayRoutes(mux)
 	return mux
 }
 
@@ -113,16 +117,17 @@ func (s *service) health(w http.ResponseWriter, r *http.Request) {
 }
 
 type modelOption struct {
-	Name   string `json:"name"`
-	Images bool   `json:"images"`
-	Effort string `json:"effort"`
+	Name     string `json:"name"`
+	Images   bool   `json:"images"`
+	Effort   string `json:"effort"`
+	Protocol string `json:"protocol"`
 }
 
 // options names what a run can be started with. The first model is the default.
 func (s *service) options(w http.ResponseWriter, _ *http.Request, who *server.Rights) {
 	models := []modelOption{}
 	for _, name := range slices.Sorted(maps.Keys(s.engine.Models)) {
-		m := modelOption{name, s.engine.Models[name].Images, s.engine.Models[name].Effort}
+		m := modelOption{name, s.engine.Models[name].Images, s.engine.Models[name].Effort, run.ProtocolName(s.engine.Models[name].Protocol)}
 		if name == s.engine.Default {
 			models = slices.Insert(models, 0, m)
 		} else {
@@ -145,6 +150,7 @@ type createRequest struct {
 	Toolsets     map[string]json.RawMessage `json:"toolsets"` // name to grant
 	MaxTurns     int                        `json:"max_turns"`
 	Stream       bool                       `json:"stream"`
+	External     *run.External              `json:"external"`
 	Goal         string                     `json:"goal"`
 	GoalCheck    string                     `json:"goal_check"`
 }
@@ -161,6 +167,9 @@ func (s *service) read(ctx context.Context, by server.Identity, body []byte) (*c
 	if err := strict(body, &q); err != nil {
 		return nil, err
 	}
+	// What the body itself sets, before an agent adds its own: an external run
+	// may not be given these, but an agent's own are dropped instead.
+	bodyTools := len(q.Tools) > 0 || len(q.Toolsets) > 0 || q.System != "" || q.Effort != "" || len(q.ApproveTools) > 0
 	if q.Agent != "" {
 		agents, ok := module.Find[module.Agents](s.offers)
 		if !ok {
@@ -183,20 +192,101 @@ func (s *service) read(ctx context.Context, by server.Identity, body []byte) (*c
 		// What was removed from the server since must not break the agent.
 		maps.DeleteFunc(base.Toolsets, func(name string, _ json.RawMessage) bool { return s.engine.Toolsets[name] == nil })
 		q = base
+		q.External = nil // decode the body's external fresh, or keep the agent's below
+		var probe struct {
+			External json.RawMessage `json:"external"`
+		}
+		_ = json.Unmarshal(body, &probe)         // the strict decode below reports a bad body
 		if err := strict(body, &q); err != nil { // fields win, toolsets are merged
 			return nil, err
 		}
+		if q.External == nil && probe.External == nil {
+			q.External = base.External
+		}
 		q.Model = cmp.Or(q.Model, base.Model)
-		if !hasExplicitDate(q.System) {
+		if q.External == nil && !hasExplicitDate(q.System) {
 			// Models do not know the date. A run may go on for days, its prompt stays the same.
 			q.System = strings.TrimSpace(q.System + "\n\nThis conversation began on " + time.Now().Format("Monday, 2 January 2006") + ".")
 		}
 	}
-	q.Model = cmp.Or(q.Model, s.engine.Default)
+	if q.External != nil {
+		if bodyTools {
+			return nil, server.Invalid("external: an external agent takes no tools, toolsets, system or effort")
+		}
+		if err := s.validateExternal(q.External); err != nil {
+			return nil, server.Invalid(err.Error())
+		}
+		// The agent's own model, system and tools do not apply to a program.
+		q.System, q.Effort = "", ""
+		q.Tools, q.ApproveTools, q.Toolsets = nil, nil, nil
+		if q.External.Auth == module.AuthAPI {
+			q.Model = q.External.Model
+		} else {
+			q.Model = q.External.Program
+		}
+	} else {
+		q.Model = cmp.Or(q.Model, s.engine.Default)
+	}
 	if err := q.validate(s.engine); err != nil {
 		return nil, server.Invalid(err.Error())
 	}
 	return &q, nil
+}
+
+// validateExternal checks an external agent of a request against what this
+// server offers and which model protocols its program can use.
+func (s *service) validateExternal(ext *run.External) error {
+	switch ext.Program {
+	case module.ProgramClaudeCode, module.ProgramCodex, module.ProgramOpenCode, module.ProgramAntigravity:
+	default:
+		return fmt.Errorf("external.program %q is not one of claude-code, codex, opencode, antigravity", ext.Program)
+	}
+	if strings.TrimSpace(ext.Device) == "" {
+		return errors.New("external.device is required")
+	}
+	if strings.TrimSpace(ext.Dir) == "" {
+		return errors.New("external.dir is required")
+	}
+	switch ext.Auth {
+	case module.AuthSubscription, module.AuthAPI:
+	default:
+		return fmt.Errorf("external.auth %q is not one of subscription, api", ext.Auth)
+	}
+	if ext.Program == module.ProgramAntigravity && ext.Auth == module.AuthAPI {
+		return errors.New("external.auth: antigravity only supports subscription")
+	}
+	if ext.Auth == module.AuthAPI {
+		if ext.Model == "" {
+			return errors.New("external.model is required with auth api")
+		}
+		model, ok := s.engine.Models[ext.Model]
+		if !ok {
+			return fmt.Errorf("external.model %q is not configured", ext.Model)
+		}
+		proto := run.ProtocolName(model.Protocol)
+		needs := map[string]string{
+			module.ProgramClaudeCode: "anthropic",
+			module.ProgramCodex:      "responses",
+		}
+		if need, only := needs[ext.Program]; only && proto != need {
+			return fmt.Errorf("external.model %q uses %s, but %s needs %s", ext.Model, proto, ext.Program, need)
+		}
+		if ext.Program == module.ProgramOpenCode && proto != "anthropic" && proto != "chat" && proto != "responses" {
+			return fmt.Errorf("external.model %q uses %s, but opencode needs anthropic, chat or responses", ext.Model, proto)
+		}
+	} else if ext.Model != "" {
+		return errors.New("external.model is only for auth api, not for subscription")
+	}
+	if s.offers == nil {
+		if _, ok := s.engine.ExternalOffer(); !ok {
+			return errors.New("external agents are not available on this server")
+		}
+		return nil
+	}
+	if _, ok := module.Find[module.External](s.offers); !ok {
+		return errors.New("external agents are not available on this server")
+	}
+	return nil
 }
 
 var toolName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
@@ -217,7 +307,7 @@ func hasExplicitDate(system string) bool {
 }
 
 func (q *createRequest) validate(engine *run.Engine) error {
-	if !engine.HasModel(q.Model) {
+	if q.External == nil && !engine.HasModel(q.Model) {
 		return fmt.Errorf("model %q is not configured", q.Model)
 	}
 	switch q.Effort {
@@ -242,6 +332,9 @@ func (q *createRequest) validate(engine *run.Engine) error {
 		}
 		if len(m.Files) > 0 && m.Role != "user" {
 			return fmt.Errorf("messages[%d].files: only a user can send files", i)
+		}
+		if len(m.Files) > 0 && q.External != nil {
+			return fmt.Errorf("messages[%d].files: this agent cannot read attached files", i)
 		}
 		if m.Content == "" && len(m.Files) == 0 {
 			return fmt.Errorf("messages[%d].content is empty", i)
@@ -331,7 +424,7 @@ func (s *service) create(ctx context.Context, who *server.Rights, id string, q *
 	}
 	var serverTools []run.ServerTool
 	system := q.System
-	if len(q.Toolsets) > 0 {
+	if q.External == nil && len(q.Toolsets) > 0 {
 		<-s.work // a slow tool server must not hold a slot
 		tools, brief, err := s.engine.ServerTools(ctx, who, q.Toolsets)
 		s.work <- struct{}{}
@@ -357,12 +450,18 @@ func (s *service) create(ctx context.Context, who *server.Rights, id string, q *
 		}
 		serverTools[i].Approve = true
 	}
-	return s.engine.Create(ctx, id, run.Config{
+	cfg := run.Config{
 		By:    who.Identity,
 		Agent: q.Agent,
 		Model: q.Model, Effort: q.Effort, System: system, Tools: q.Tools, ServerTools: serverTools,
 		Grants: q.Toolsets, MaxTurns: q.MaxTurns, Approve: q.Approve, Goal: q.Goal, GoalCheck: q.GoalCheck,
-	}, q.From, messages)
+	}
+	if q.External != nil {
+		cfg.External = q.External
+		cfg.System, cfg.Effort, cfg.Tools, cfg.Grants = "", "", nil, nil
+		cfg.Goal, cfg.GoalCheck = "", "" // the program checks its own work
+	}
+	return s.engine.Create(ctx, id, cfg, q.From, messages)
 }
 
 // toolsUnavailable can pass: a tool server did not answer.
@@ -608,6 +707,10 @@ func (s *service) postInput(w http.ResponseWriter, r *http.Request, who *server.
 	}
 	id, in := r.PathValue("id"), q.Input
 	if len(q.Files) > 0 {
+		if external, err := s.engine.IsExternal(r.Context(), who.Tenant, id); err == nil && external {
+			writeError(w, http.StatusBadRequest, "invalid_request", "this agent cannot read attached files")
+			return
+		}
 		model, err := s.engine.ModelOf(r.Context(), who.Tenant, id)
 		if err == nil {
 			in.Files, err = s.filesFor(r.Context(), who.Identity, model, q.Files)
