@@ -130,6 +130,29 @@ func TestCompactAt(t *testing.T) {
 	}
 }
 
+func TestMaxConcurrent(t *testing.T) {
+	section := json.RawMessage(`{"models":{"a":{"base_url":"http://x","api_key_secret":"k","max_concurrent":7}}}`)
+	c, err := Load(context.Background(), section, secrets{"k": "v"})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := c.Models["a"].MaxConcurrent; got != 7 {
+		t.Errorf("max_concurrent = %d, want 7", got)
+	}
+	section = json.RawMessage(`{"models":{"a":{"base_url":"http://x","api_key_secret":"k","max_concurrent":-1}}}`)
+	if _, err := Load(context.Background(), section, secrets{"k": "v"}); err == nil || !strings.Contains(err.Error(), "max_concurrent") {
+		t.Errorf("negative max_concurrent: err = %v, want a mention of max_concurrent", err)
+	}
+	section = json.RawMessage(`{"models":{"a":{"base_url":"http://x","api_key_secret":"k"}}}`)
+	c, err = Load(context.Background(), section, secrets{"k": "v"})
+	if err != nil {
+		t.Fatalf("Load without max_concurrent: %v", err)
+	}
+	if got := c.Models["a"].MaxConcurrent; got != 0 {
+		t.Errorf("max_concurrent without the setting = %d, want 0", got)
+	}
+}
+
 type secrets map[string]string
 
 func (s secrets) Get(_ context.Context, _, name string) (server.Secret, error) {

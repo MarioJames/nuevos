@@ -128,6 +128,7 @@ environment: `docker run --rm -i -e DATABASE_URL -e NUEVOS_SECRET_KEYS <image> s
 | `runs.models.<name>.context_window` | | Input limit in tokens. At 80% (or at `compact_at`) older messages are replaced by a summary; without it history is never shortened. |
 | `runs.models.<name>.compact_at` | 80% of `context_window` | Estimated prompt size in tokens above which older messages are replaced by a summary. For a model whose price rises above a prompt size, set this below that size. |
 | `runs.models.<name>.max_output_tokens` | | Output cap per model call (`anthropic`: 8192 when not set). |
+| `runs.models.<name>.max_concurrent` | `0` (no limit) | Requests in flight to this model in one server process; further model calls wait their turn. With several server processes the counts add up, so divide a provider limit by the number of processes. |
 | `web.search.provider` | required | `searxng` (with `base_url`; the instance must allow the format `json`) or `tavily` (with `api_key_secret`). |
 | `sandbox.url`, `key_secret` | required | Address of an [Onlyboxes](https://github.com/coolfan1024/onlyboxes) console, and the secret of `sandbox` with its JIT signing key. Give its workers a network without a way out. |
 | `plugins.dir`, `allow` | | A folder with one folder for each plugin of the company, and for each of these plugins the workspace IDs that may use it, or `["*"]`. |

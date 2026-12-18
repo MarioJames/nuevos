@@ -43,6 +43,7 @@ func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) 
 			Images          bool   `json:"images"`
 			Effort          string `json:"effort"`
 			Thinking        string `json:"thinking"`
+			MaxConcurrent   int    `json:"max_concurrent"`
 		} `json:"models"`
 	}
 	if err := config.Read(section, &file); err != nil {
@@ -74,6 +75,9 @@ func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) 
 		} else if m.CompactAt >= m.ContextWindow && m.CompactAt > 0 {
 			check(where, errors.New("compact_at must be smaller than context_window"))
 		}
+		if m.MaxConcurrent < 0 {
+			check(where, errors.New("max_concurrent must not be negative"))
+		}
 		switch m.Effort {
 		case "", "minimal", "low", "medium", "high", "xhigh", "max":
 		default:
@@ -96,7 +100,7 @@ func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) 
 		out.Models[name] = llm.Model{
 			Protocol: protocol, BaseURL: m.BaseURL, APIKey: key, Name: m.Model,
 			ContextWindow: m.ContextWindow, CompactAt: m.CompactAt, MaxOutputTokens: m.MaxOutputTokens, Images: m.Images,
-			Effort: m.Effort, Thinking: m.Thinking,
+			Effort: m.Effort, Thinking: m.Thinking, MaxConcurrent: m.MaxConcurrent,
 		}
 	}
 	if out.Default = file.DefaultModel; out.Default == "" && len(out.Models) > 0 {

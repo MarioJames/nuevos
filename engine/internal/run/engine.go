@@ -67,8 +67,9 @@ type Engine struct {
 	cancel context.CancelCauseFunc
 
 	mu       sync.Mutex
-	sessions map[string]*session // running or waiting here
-	working  map[string]*worker  // leased by this process
+	slots    map[string]chan struct{} // concurrent requests per model, in this process
+	sessions map[string]*session      // running or waiting here
+	working  map[string]*worker       // leased by this process
 	closing  bool
 	active   sync.WaitGroup
 }
@@ -77,10 +78,17 @@ func NewEngine(st *store.Store, opts Options) *Engine {
 	sets := map[string]module.Toolset{Own: own{}}
 	maps.Copy(sets, opts.Toolsets)
 	opts.Toolsets = sets
+	slots := map[string]chan struct{}{}
+	for name, m := range opts.Models {
+		if m.MaxConcurrent > 0 {
+			slots[name] = make(chan struct{}, m.MaxConcurrent)
+		}
+	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	e := &Engine{
 		Options: opts, id: rand.Text(), store: st, relay: relay.New(st.Pool()), llm: llm.NewClient(), ctx: ctx, cancel: cancel,
 		hub:      hub{subs: map[string]map[*Subscription]struct{}{}},
+		slots:    slots,
 		sessions: map[string]*session{},
 		working:  map[string]*worker{},
 	}

@@ -217,10 +217,18 @@ func (e *Engine) advance(ctx context.Context, s *session, st step) error {
 }
 
 // call streams one model request and repeats it after temporary failures.
+// Every attempt takes a slot of the model first and gives it back when the
+// attempt ends, so the wait before a retry holds no slot.
 func (e *Engine) call(ctx context.Context, s *session, r llm.Request, onText func(string)) (llm.Reply, error) {
 	var waited time.Duration
 	for attempt := 0; ; attempt++ {
-		reply, err := e.llm.Stream(ctx, e.Models[s.cfg.Model], r, onText)
+		model := e.Models[s.cfg.Model]
+		release, err := e.acquire(ctx, s.cfg.Model)
+		if err != nil {
+			return llm.Reply{}, err
+		}
+		reply, err := e.llm.Stream(ctx, model, r, onText)
+		release()
 		if err == nil || ctx.Err() != nil {
 			return reply, err
 		}

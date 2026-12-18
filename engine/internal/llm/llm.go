@@ -41,6 +41,9 @@ type Model struct {
 	Effort string
 	// Thinking controls thinking. "" sends nothing; only the Anthropic protocol reads it.
 	Thinking string
+	// MaxConcurrent limits the requests in flight to this model in one
+	// process; further calls wait. 0 means no limit.
+	MaxConcurrent int
 }
 
 type Tool struct {
