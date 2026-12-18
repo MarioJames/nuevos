@@ -84,6 +84,8 @@ export type Item =
 export interface Folded {
   /** The error text of a failed run, when the run said why. */
   error?: string;
+  /** The error code of a failed run, such as external_offline. */
+  errorCode?: string;
   items: Item[];
   /** The sequence number of the last stored event seen. */
   lastSeq: number;
@@ -155,6 +157,7 @@ export function fold(events: RawEvent[]): Folded {
   let plan: PlanStep[] = [];
   let status = '';
   let error: string | undefined;
+  let errorCode: string | undefined;
   let lastSeq = 0;
 
   const ensureAnswer = (seq?: number): Answer => {
@@ -290,8 +293,9 @@ export function fold(events: RawEvent[]): Folded {
       }
       case 'status': {
         status = text(data.status);
-        const e = data.error as { message?: unknown } | undefined;
+        const e = data.error as { code?: unknown; message?: unknown } | undefined;
         error = e?.message ? text(e.message) : undefined;
+        errorCode = e?.code ? text(e.code) : undefined;
         if (status === 'waiting') eachStep((s) => { if (s.state === 'working') s.state = 'waiting'; });
         if (status === 'running')
           eachStep((s) => {
@@ -328,7 +332,7 @@ export function fold(events: RawEvent[]): Folded {
   const pendingApprovals = items.flatMap(unresolved).filter((s) => !s.later && s.name !== 'runs__ask' && s.approval === undefined && (status === 'waiting' || s.deferred));
   const pendingAsk = items.flatMap(unresolved).find((s) => s.name === 'runs__ask');
 
-  return { error, items, lastSeq, pendingApprovals, pendingAsk, plan, status };
+  return { error, errorCode, items, lastSeq, pendingApprovals, pendingAsk, plan, status };
 }
 
 /** The sequence number of the stored event before `seq`, or 0 when there is none. */
@@ -492,4 +496,137 @@ export function parseActionReceipt(content: string): ParsedActionReceipt | null 
     title: headline || readableName,
     tone: 'neutral',
   };
+}
+
+export type ExternalToolKind = 'command' | 'file' | 'other';
+
+export interface ExternalToolSummary {
+  kind: ExternalToolKind;
+  /** The command, the file paths, or the compact arguments. */
+  text: string;
+}
+
+const oneLine = (value: string) => value.replace(/\s+/g, ' ').trim();
+
+const compactValue = (value: unknown): string => {
+  if (typeof value === 'string') return oneLine(value);
+  if (Array.isArray(value) || (value && typeof value === 'object')) {
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return '';
+    }
+  }
+  return String(value);
+};
+
+const compactArguments = (parsed: unknown, raw: string): string => {
+  if (parsed === undefined) return oneLine(raw);
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    return Object.entries(parsed as Record<string, unknown>)
+      .map(([key, value]) => `${key}=${compactValue(value)}`)
+      .join(', ');
+  }
+  return compactValue(parsed);
+};
+
+const pathKeys = ['file_path', 'filePath', 'path', 'notebook_path', 'notebookPath', 'target_file', 'targetFile'];
+
+const addPath = (paths: string[], value: unknown) => {
+  if (typeof value !== 'string') return;
+  const path = value.trim();
+  if (path && !paths.includes(path)) paths.push(path);
+};
+
+const pathOf = (value: unknown): string => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return '';
+  const o = value as Record<string, unknown>;
+  for (const key of pathKeys) if (typeof o[key] === 'string' && o[key]) return o[key] as string;
+  return '';
+};
+
+/** Reads file paths out of the patch text some programs put in tool arguments. */
+const addPatchPaths = (paths: string[], patch: string) => {
+  let found = false;
+  for (const match of patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)) {
+    addPath(paths, match[1]);
+    found = true;
+  }
+  if (!found) {
+    for (const match of patch.matchAll(/^\+\+\+ (?:b\/)?(.+)$/gm)) {
+      if (match[1].trim() !== '/dev/null') {
+        addPath(paths, match[1]);
+        found = true;
+      }
+    }
+  }
+  return found;
+};
+
+const filePaths = (parsed: unknown): string[] => {
+  const paths: string[] = [];
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return paths;
+  const o = parsed as Record<string, unknown>;
+  addPath(paths, pathOf(o));
+  for (const key of ['edits', 'changes', 'files']) {
+    const value = o[key];
+    const items = Array.isArray(value) ? value : value && typeof value === 'object' ? [value] : [];
+    for (const item of items) {
+      if (typeof item === 'string') {
+        if (/\n|\*\*\* |^diff --git /m.test(item)) addPatchPaths(paths, item);
+        else addPath(paths, item);
+      } else {
+        const path = pathOf(item);
+        if (path) addPath(paths, path);
+      }
+    }
+    if (typeof value === 'string' && !addPatchPaths(paths, value)) addPath(paths, value);
+  }
+  for (const key of ['patch', 'input', 'diff']) {
+    if (typeof o[key] === 'string') addPatchPaths(paths, o[key] as string);
+  }
+  return paths;
+};
+
+const commandOf = (parsed: unknown): string => {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return '';
+  const o = parsed as Record<string, unknown>;
+  const value = o.command ?? o.cmd ?? o.argv;
+  if (typeof value === 'string') return value.trim();
+  if (Array.isArray(value) && value.every((v) => typeof v === 'string')) return value.join(' ');
+  return '';
+};
+
+/**
+ * A short readable summary of a tool call of an external coding program:
+ * commands from Bash/shell, paths from file editors, and compact arguments for
+ * everything else. The full arguments stay in the step's expanded view.
+ */
+export function externalSummary(name: string, argumentsText: string): ExternalToolSummary {
+  const trimmed = argumentsText.trim();
+  let parsed: unknown = {};
+  let valid = true;
+  if (!trimmed) {
+    parsed = {};
+  } else {
+    try {
+      parsed = JSON.parse(trimmed) as unknown;
+    } catch {
+      valid = false;
+      parsed = undefined;
+    }
+  }
+  const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (key === 'bash' || key === 'shell' || key === 'runcommand' || key === 'execute') {
+    const command = commandOf(parsed);
+    if (command) return { kind: 'command', text: command };
+    if (!valid && trimmed) return { kind: 'command', text: trimmed };
+    return { kind: 'command', text: compactArguments(parsed, argumentsText) };
+  }
+  if (key === 'write' || key === 'writefile' || key === 'edit' || key === 'editfile' || key === 'multiedit' || key === 'applypatch' || key === 'createfile' || key === 'notebookedit') {
+    const paths = filePaths(parsed);
+    if (paths.length) return { kind: 'file', text: paths.join(', ') };
+    return { kind: 'file', text: compactArguments(parsed, argumentsText) };
+  }
+  return { kind: 'other', text: compactArguments(parsed, argumentsText) };
 }

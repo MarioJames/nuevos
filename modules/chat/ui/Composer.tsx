@@ -38,6 +38,7 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
     background: ${cssVar.colorFillQuaternary};
   `,
   warn: css`color: ${cssVar.colorWarning}; font-size: 13px; margin-block-start: 8px;`,
+  error: css`color: ${cssVar.colorError}; font-size: 13px; margin-block-start: 8px;`,
 }));
 
 export const Choice = ({ children, icon, onClick, title }: { children: ReactNode; icon?: ReactNode; onClick?: () => void; title?: string }) => (
@@ -158,6 +159,7 @@ export default function Composer({
   changes,
   blocked,
   dock,
+  external = false,
   files,
   onSend,
   onStop,
@@ -173,6 +175,8 @@ export default function Composer({
   /** The assistant can use plugins that change something outside of the conversation, so there is something to ask about. */
   changes?: boolean;
   dock?: ReactNode;
+  /** The assistant runs a program on a computer; model and effort do not apply to it. */
+  external?: boolean;
   /** Files of a message that is written again. */
   files?: FileRef[];
   onSend: (info: SendInfo) => Promise<void>;
@@ -195,12 +199,14 @@ export default function Composer({
   const effort = picked.effort ?? settings?.effort ?? storedEffort();
   const [atts, setAtts] = useState<Att[]>([]);
   const [busy, setBusy] = useState(false);
+  const [sendError, setSendError] = useState('');
   const picker = useRef<HTMLInputElement>(null);
 
   useEffect(() => setPicked({}), [settings?.model, settings?.approve, settings?.effort]);
   useEffect(() => {
     setAtts((files ?? []).map((f) => ({ key: f.id, name: f.name, progress: 100, ref: f, state: 'ready', type: f.type })));
   }, [files]);
+  useEffect(() => setSendError(''), [text]);
 
   const patch = (key: string, change: Partial<Att>) => setAtts((prev) => prev.map((a) => (a.key === key ? { ...a, ...change } : a)));
 
@@ -245,18 +251,19 @@ export default function Composer({
   const send = async () => {
     if (!canSend) return;
     setBusy(true);
+    setSendError('');
     try {
       await onSend({
         approve: approve || undefined,
-        effort: effort || undefined,
+        effort: external ? undefined : effort || undefined,
         files: ready,
         message: text,
-        model,
+        model: external ? '' : model,
       });
       onText('');
       setAtts([]);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : t('load.failed'));
+      setSendError(e instanceof Error ? e.message : t('load.failed'));
     } finally {
       setBusy(false);
     }
@@ -320,6 +327,11 @@ export default function Composer({
         )}
         {imageBlocked && <div className={styles.warn}>{t('image.needs.model')}</div>}
         {failed.length > 0 && <div className={styles.warn}>{failed.map((a) => t('upload.failed', { name: a.name })).join(' ')}</div>}
+        {sendError && (
+          <div className={styles.error} role="alert">
+            {sendError}
+          </div>
+        )}
         <input
           hidden
           multiple
@@ -336,40 +348,44 @@ export default function Composer({
             {changes && (
               <DropdownMenu
                 items={[
-                  { key: 'changes', label: t('approve.changes'), onClick: () => chooseApprove('changes') },
+                  { key: 'changes', label: t(external ? 'approve.changes.external' : 'approve.changes'), onClick: () => chooseApprove('changes') },
                   { key: 'direct', label: t('approve.direct'), onClick: () => chooseApprove('') },
                 ]}
               >
                 <Choice icon={<Icon icon={ShieldCheck} size={16} />} title={t('approve.title')}>
-                  {approve ? t('approve.changes') : t('approve.direct')}
+                  {approve ? t(external ? 'approve.changes.external' : 'approve.changes') : t('approve.direct')}
                 </Choice>
               </DropdownMenu>
             )}
           </Flexbox>
           <Flexbox align="center" gap={8} horizontal>
-            <DropdownMenu
-              items={[
-                { key: 'default', label: t('effort.default'), onClick: () => chooseEffort('') },
-                { key: 'low', label: t('effort.low'), onClick: () => chooseEffort('low') },
-                { key: 'medium', label: t('effort.medium'), onClick: () => chooseEffort('medium') },
-                { key: 'high', label: t('effort.high'), onClick: () => chooseEffort('high') },
-              ]}
-            >
-              <Choice title={t('effort.title')}>
-                {effortLabel(effort)} <Icon icon={ChevronDown} size={14} />
-              </Choice>
-            </DropdownMenu>
-            <DropdownMenu
-              items={
-                models.length
-                  ? models.map((m) => ({ key: m.name, label: m.name, onClick: () => chooseModel(m.name) }))
-                  : [{ key: 'none', label: t('model.none') }]
-              }
-            >
-              <Choice title={t('model')}>
-                {model || t('model.none')} <Icon icon={ChevronDown} size={14} />
-              </Choice>
-            </DropdownMenu>
+            {!external && (
+              <>
+                <DropdownMenu
+                  items={[
+                    { key: 'default', label: t('effort.default'), onClick: () => chooseEffort('') },
+                    { key: 'low', label: t('effort.low'), onClick: () => chooseEffort('low') },
+                    { key: 'medium', label: t('effort.medium'), onClick: () => chooseEffort('medium') },
+                    { key: 'high', label: t('effort.high'), onClick: () => chooseEffort('high') },
+                  ]}
+                >
+                  <Choice title={t('effort.title')}>
+                    {effortLabel(effort)} <Icon icon={ChevronDown} size={14} />
+                  </Choice>
+                </DropdownMenu>
+                <DropdownMenu
+                  items={
+                    models.length
+                      ? models.map((m) => ({ key: m.name, label: m.name, onClick: () => chooseModel(m.name) }))
+                      : [{ key: 'none', label: t('model.none') }]
+                  }
+                >
+                  <Choice title={t('model')}>
+                    {model || t('model.none')} <Icon icon={ChevronDown} size={14} />
+                  </Choice>
+                </DropdownMenu>
+              </>
+            )}
             {showStop ? (
               <Button aria-label={t('stop')} icon={Square} loading={busy} onClick={() => void stop()} shape="circle" title={t('stop')} type="primary" />
             ) : (

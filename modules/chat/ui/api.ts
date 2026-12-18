@@ -11,6 +11,13 @@ export interface Agent {
   plugin?: string;
   questions?: string[];
   toolsets?: string[];
+  external?: {
+    auth: string;
+    device: string;
+    dir: string;
+    model?: string;
+    program: string;
+  };
 }
 
 export interface FileRef {
@@ -64,7 +71,7 @@ export const conversationsPath = (query: { agent?: string; page?: number; search
 export const listConversations = (query: { agent?: string; page?: number; search?: string; size?: number }) =>
   get<List<Conversation>>(conversationsPath(query));
 
-export const listAgents = () => get<List<Agent>>('/v1/agents/items?size=100');
+export const listAgents = () => get<List<Agent>>('/v1/agents/items?size=200');
 
 export const getConversation = (id: string) => get<Conversation>(`/v1/chat/conversations/${id}`);
 
@@ -88,10 +95,22 @@ export const useAgent = (id?: string) => {
 /** The built-in agent has no name of its own; the caller passes its text. */
 export const agentName = (agent: Agent, fallback: string) => (agent.id === 'default' ? fallback : agent.name || fallback);
 
-/** Whether "ask before changes" applies: the assistant can use plugins. */
+const programNames: Record<string, string> = {
+  antigravity: 'Antigravity',
+  codex: 'Codex',
+  'claude-code': 'Claude Code',
+  opencode: 'OpenCode',
+};
+
+/** The name of a coding program as people know it. */
+export const programName = (program?: string) => programNames[program ?? ''] ?? program ?? '';
+
+/** Whether "ask before changes" applies: the assistant can use plugins or runs a program on a computer. */
 export const agentChanges = (agent: Agent | undefined, toolsets: string[] | undefined) =>
   !!agent &&
-  (Boolean(agent.toolsets?.includes('plugins')) || ((agent.id === 'default' || Boolean(agent.plugin) || agent.id.includes(':')) && Boolean(toolsets?.includes('plugins'))));
+  (Boolean(agent.external) ||
+    Boolean(agent.toolsets?.includes('plugins')) ||
+    ((agent.id === 'default' || Boolean(agent.plugin) || agent.id.includes(':')) && Boolean(toolsets?.includes('plugins'))));
 
 export const agentLetter = (agent: Agent, fallback: string) => agentName(agent, fallback).slice(0, 1) || fallback.slice(0, 1);
 

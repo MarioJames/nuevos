@@ -38,10 +38,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import useSWR from 'swr';
 
-import { agentChanges, agentName, useAgent, createVersion, getConversation, getRun, getRunOptions, postRunInput, refreshChats, setPinned, type FileRef, type Conversation as ConversationType } from './api';
+import { agentChanges, agentName, programName, useAgent, createVersion, getConversation, getRun, getRunOptions, postRunInput, refreshChats, setPinned, type FileRef, type Conversation as ConversationType } from './api';
 import Composer, { FileChip, fileUrl, type SendInfo } from './Composer';
 import ActionReceipt from './ActionReceipt';
-import { answersOf, append, firstTextArgument, fold, isSettled, lastUserSeq, parseActionReceipt, previousSeq, stripActionProtocol, toolLabel, type PlanStep, type RawEvent, type Step } from './events';
+import { answersOf, append, externalSummary, firstTextArgument, fold, isSettled, lastUserSeq, parseActionReceipt, previousSeq, stripActionProtocol, toolLabel, type PlanStep, type RawEvent, type Step } from './events';
 import { conversationMarkdown } from './export';
 import { followRun } from './stream';
 
@@ -71,6 +71,14 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
     @media (hover: none) { > button { opacity: 1; } }
   `,
   title: css`cursor: pointer; overflow: hidden; max-width: 60vw; padding: 0; border: 0; font: inherit; text-overflow: ellipsis; white-space: nowrap; color: inherit; background: none;`,
+  inlineCode: css`
+    padding: 1px 6px; border-radius: 4px; font-family: ${cssVar.fontFamilyCode}; font-size: 0.92em;
+    background: ${cssVar.colorFillTertiary}; color: ${cssVar.colorText};
+  `,
+  details: css`
+    summary { cursor: pointer; font-size: 13px; color: ${cssVar.colorTextSecondary}; }
+    summary:hover { color: ${cssVar.colorText}; }
+  `,
 }));
 
 type T = ReturnType<typeof useT<'chat'>>;
@@ -86,28 +94,89 @@ const pretty = (value: string): string => {
   }
 };
 
+const oneLine = (value: string) => value.replace(/\s+/g, ' ').trim();
+
+/** One sentence that says why an external run failed, in words anyone can read. */
+function ExternalFailure({ code, message, t }: { code: string; message?: string; t: T }) {
+  const kind = code.slice('external_'.length);
+  switch (kind) {
+    case 'offline': {
+      const text = t('failed.external.offline');
+      const command = 'nuevos-device run';
+      const at = text.indexOf(command);
+      return at < 0 ? (
+        <>{text}</>
+      ) : (
+        <>
+          {text.slice(0, at)}
+          <code className={styles.inlineCode}>{command}</code>
+          {text.slice(at + command.length)}
+        </>
+      );
+    }
+    case 'not_installed':
+      return (
+        <Flexbox gap={4}>
+          <span>{t('failed.external.not_installed')}</span>
+          {message && <span>{message}</span>}
+        </Flexbox>
+      );
+    case 'not_logged_in':
+      return (
+        <Flexbox gap={4}>
+          <span>{t('failed.external.not_logged_in')}</span>
+          {message && <span>{message}</span>}
+        </Flexbox>
+      );
+    case 'bad_dir':
+      return <>{t('failed.external.bad_dir')}</>;
+    case 'failed':
+      return (
+        <Flexbox gap={4}>
+          <span>{t('failed.external.failed')}</span>
+          {message && <span>{message}</span>}
+        </Flexbox>
+      );
+    case 'unavailable':
+      return <>{t('failed.external.unavailable')}</>;
+    default:
+      return <>{`${t('failed.body')}${message ? ` ${message}` : ''}`}</>;
+  }
+}
+
 /** One line that says what a tool did. Its module may word it. A click shows the details. */
-function StepLine({ step, t }: { step: Step; t: T }) {
+function StepLine({ external, step, t }: { external?: boolean; step: Step; t: T }) {
   const [open, setOpen] = useState(false);
+  const summary = external ? externalSummary(step.name, step.arguments) : undefined;
   const arg = step.name === 'plugins__change_with_tool' || step.name === 'plugins__use_tool' ? '' : firstTextArgument(step.arguments);
   const note = step.approval === false ? t('step.refused') : step.state === 'done' ? undefined : t(`step.${step.state}`);
+  const title = summary?.text ? `${step.name} · ${oneLine(summary.text)}` : step.name;
+  const fallback = (
+    <>
+      <Icon icon={Wrench} size={16} />
+      <Text ellipsis title={external ? title : undefined}>
+        {external ? title : (
+          <>
+            {toolName(t, step.name, step.arguments)}
+            {arg ? ` “${arg}”` : ''}
+          </>
+        )}
+      </Text>
+    </>
+  );
   return (
     <Flexbox gap={4}>
       <button aria-expanded={open} className={`${styles.step} ${open ? styles.stepOpen : ''}`} onClick={() => setOpen(!open)} type="button">
-        <MatchSlot
-          data={{ arguments: step.arguments, result: step.result ?? '', state: step.state }}
-          fallback={
-            <>
-              <Icon icon={Wrench} size={16} />
-              <Text ellipsis>
-                {toolName(t, step.name, step.arguments)}
-                {arg ? ` “${arg}”` : ''}
-              </Text>
-            </>
-          }
-          match={step.name}
-          name="chat.step"
-        />
+        {external ? (
+          fallback
+        ) : (
+          <MatchSlot
+            data={{ arguments: step.arguments, result: step.result ?? '', state: step.state }}
+            fallback={fallback}
+            match={step.name}
+            name="chat.step"
+          />
+        )}
         {note && <small>{note}</small>}
         <Icon icon={ChevronRight} size={14} />
       </button>
@@ -132,7 +201,7 @@ function StepLine({ step, t }: { step: Step; t: T }) {
 }
 
 /** All steps while the assistant works. Afterwards the answer matters, so many of them fold into one line. */
-function Steps({ busy, steps, t }: { busy: boolean; steps: Step[]; t: T }) {
+function Steps({ busy, external, steps, t }: { busy: boolean; external?: boolean; steps: Step[]; t: T }) {
   const [open, setOpen] = useState(false);
   if (!steps.length) return null;
   const folds = !busy && steps.length > 3;
@@ -145,7 +214,7 @@ function Steps({ busy, steps, t }: { busy: boolean; steps: Step[]; t: T }) {
           <Icon icon={ChevronRight} size={14} />
         </button>
       )}
-      {(!folds || open) && steps.map((step) => <StepLine key={step.callId} step={step} t={t} />)}
+      {(!folds || open) && steps.map((step) => <StepLine external={external} key={step.callId} step={step} t={t} />)}
     </Flexbox>
   );
 }
@@ -244,11 +313,26 @@ function AskDone({ step }: { step: Step }) {
   ));
 }
 
-function ApprovalCard({ onDecide, step, t }: { onDecide: (approved: boolean) => Promise<void>; step: Step; t: T }) {
+function ApprovalCard({ external, onDecide, program, step, t }: { external?: boolean; onDecide: (approved: boolean) => Promise<void>; program?: string; step: Step; t: T }) {
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState<boolean | undefined>(undefined);
   // Everything it will be called with, so that nobody agrees to something unseen.
   const args = pretty(step.arguments || '{}');
+  const summary = external ? externalSummary(step.name, step.arguments) : undefined;
+  const who = programName(program);
+  const title = !summary
+    ? t('approval.title')
+    : summary.kind === 'command'
+      ? who
+        ? t('approval.external.command', { program: who })
+        : t('approval.external.command.generic')
+      : summary.kind === 'file'
+        ? who
+          ? t('approval.external.file', { program: who })
+          : t('approval.external.file.generic')
+        : who
+          ? t('approval.external.tool', { name: step.name, program: who })
+          : t('approval.external.tool.generic', { name: step.name });
   const decide = async (approved: boolean) => {
     setBusy(true);
     try {
@@ -265,13 +349,29 @@ function ApprovalCard({ onDecide, step, t }: { onDecide: (approved: boolean) => 
       <Flexbox align="center" gap={12} horizontal>
         <Icon icon={ShieldAlert} size={20} />
         <Flexbox gap={2} style={{ minWidth: 0 }}>
-          <Text strong>{t('approval.title')}</Text>
-          <Text ellipsis type="secondary">
-            {toolName(t, step.name, step.arguments)}
-          </Text>
+          <Text strong>{title}</Text>
+          {!external && (
+            <Text ellipsis type="secondary">
+              {toolName(t, step.name, step.arguments)}
+            </Text>
+          )}
         </Flexbox>
       </Flexbox>
-      {args !== '{}' && <pre className={styles.code}>{args}</pre>}
+      {external && summary ? (
+        <Flexbox gap={8}>
+          {summary.text && <pre className={styles.code}>{summary.text}</pre>}
+          {args !== '{}' && (
+            <details className={styles.details}>
+              <summary>{t('approval.details')}</summary>
+              <pre className={styles.code} style={{ marginBlockStart: 8 }}>
+                {args}
+              </pre>
+            </details>
+          )}
+        </Flexbox>
+      ) : (
+        args !== '{}' && <pre className={styles.code}>{args}</pre>
+      )}
       {sent !== undefined ? (
         <Flexbox horizontal justify="flex-end">
           <Text type="secondary">{sent ? t('approval.sent.yes') : t('approval.sent.no')}</Text>
@@ -318,6 +418,8 @@ export default function Conversation() {
   const endRef = useRef<HTMLDivElement>(null);
   const last = useRef(0);
   const { agent, gone } = useAgent(conv.data?.agent);
+  const external = Boolean(agent?.external);
+  const program = agent?.external?.program;
   const run = useSWR(runId ? ['chat/run', runId] : null, () => getRun(runId!));
 
   useEffect(() => {
@@ -431,10 +533,17 @@ export default function Conversation() {
     if (!id || !runId) return;
     const files = info.files.map((f) => f.id);
     const content = info.message.trim();
-    const changed = run.data && (run.data.model !== info.model || (run.data.approve ?? '') !== (info.approve ?? ''));
+    const changed = run.data && ((!external && run.data.model !== info.model) || (run.data.approve ?? '') !== (info.approve ?? ''));
     // A run keeps its model, so another one needs a new version.
     if (editing || (changed && settled)) {
-      applyConversation(await createVersion(id, { after: editing ? editing.prev : folded.lastSeq, approve: info.approve, effort: info.effort, files, message: content, model: info.model || undefined }));
+      applyConversation(await createVersion(id, {
+        after: editing ? editing.prev : folded.lastSeq,
+        approve: info.approve,
+        effort: external ? undefined : info.effort,
+        files,
+        message: content,
+        model: external ? undefined : info.model || undefined,
+      }));
       setEditing(undefined);
       return;
     }
@@ -461,6 +570,10 @@ export default function Conversation() {
 
   /** The title of a step as the page shows it, for the Markdown export. */
   const stepTitle = (step: Step) => {
+    if (external) {
+      const summary = externalSummary(step.name, step.arguments);
+      return summary.text ? `${step.name} · ${oneLine(summary.text)}` : step.name;
+    }
     const arg = step.name === 'plugins__change_with_tool' || step.name === 'plugins__use_tool' ? '' : firstTextArgument(step.arguments);
     return toolName(t, step.name, step.arguments) + (arg ? ` “${arg}”` : '');
   };
@@ -639,7 +752,7 @@ export default function Conversation() {
           const fullText = `${answer.text}${answer.streaming}`;
           return (
             <Flexbox gap={12} key={`a-${answer.seq ?? i}`}>
-              <Steps busy={i === lastAnswerAt && !settled} steps={answer.steps.filter((s) => s.name !== 'runs__plan' && s.name !== 'runs__ask' && !blockTools.has(s.name))} t={t} />
+              <Steps busy={i === lastAnswerAt && !settled} external={external} steps={answer.steps.filter((s) => s.name !== 'runs__plan' && s.name !== 'runs__ask' && !blockTools.has(s.name))} t={t} />
               {answer.steps.map((step) =>
                 blockTools.has(step.name) ? (
                   <MatchSlot
@@ -673,7 +786,14 @@ export default function Conversation() {
               {folded.pendingApprovals
                 .filter((s) => answer.steps.some((x) => x.callId === s.callId))
                 .map((s) => (
-                  <ApprovalCard key={s.callId} onDecide={(approved) => postRunInput(runId!, { approvals: [{ call_id: s.callId, approved }] }).then(() => undefined)} step={s} t={t} />
+                  <ApprovalCard
+                    external={external}
+                    key={s.callId}
+                    onDecide={(approved) => postRunInput(runId!, { approvals: [{ call_id: s.callId, approved }] }).then(() => undefined)}
+                    program={program}
+                    step={s}
+                    t={t}
+                  />
                 ))}
               {i === lastAnswerAt && settled && answer.text && (
                 <Flexbox gap={4} horizontal>
@@ -722,7 +842,17 @@ export default function Conversation() {
         )}
         {status === 'failed' && (
           <Flexbox gap={12}>
-            <Alert description={`${t('failed.body')}${folded.error ? ` ${folded.error}` : ''}`} title={t('failed.title')} type="error" />
+            <Alert
+              description={
+                folded.errorCode?.startsWith('external_') ? (
+                  <ExternalFailure code={folded.errorCode} message={folded.error} t={t} />
+                ) : (
+                  `${t('failed.body')}${folded.error ? ` ${folded.error}` : ''}`
+                )
+              }
+              title={t('failed.title')}
+              type="error"
+            />
             <span>
               {!gone && (
                 <Button icon={RefreshCw} onClick={() => void regenerate(lastUserSeq(folded)).catch(failure)}>
@@ -764,6 +894,7 @@ export default function Conversation() {
           <Composer
             blocked={composerBlocked}
             changes={agentChanges(agent, options.data?.toolsets)}
+            external={external}
             files={editing?.files}
             onSend={onSend}
             onStop={async () => {
@@ -773,7 +904,7 @@ export default function Conversation() {
             placeholder={t(waiting ? (composerBlocked ? 'waiting.placeholder' : 'approval.placeholder') : 'continue.placeholder')}
             rows={1}
             running={status === 'running' || waiting}
-            settings={run.data && { approve: run.data.approve ?? '', model: run.data.model }}
+            settings={run.data && { approve: run.data.approve ?? '', model: external ? '' : run.data.model }}
             text={text}
           />
         )}

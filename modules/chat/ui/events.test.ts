@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
+  externalSummary,
+  type ExternalToolSummary,
   filesInResult,
   firstTextArgument,
   fold,
@@ -305,6 +307,36 @@ describe('fold', () => {
     expect(stepsOf(events)[0]).toMatchObject({ later: true, state: 'waiting' });
   });
 
+  test('an external turn folds into steps, an approval and a failed run', () => {
+    const waiting = [
+      user(1),
+      ev(2, 'external', { turn: 'run_1:1', seq: 0, user_seq: 1 }),
+      ev(3, 'assistant', { content: 'Checking.', tool_calls: [{ id: 'c1', name: 'Bash', arguments: '{"command":"ls"}' }] }),
+      ev(4, 'permission', { call_id: 'c1', request: 'r1', name: 'Bash', arguments: '{"command":"ls"}' }),
+      ev(5, 'status', { status: 'waiting' }),
+    ];
+    const f = fold(waiting);
+    expect(f.items.map((i) => i.kind)).toEqual(['user', 'answer']);
+    expect(f.pendingApprovals.map((s) => s.callId)).toEqual(['c1']);
+    expect(stepsOf(waiting)[0]).toMatchObject({ arguments: '{"command":"ls"}', name: 'Bash', state: 'waiting' });
+    const done = [
+      ...waiting,
+      ev(6, 'approval', { call_id: 'c1', approved: true }),
+      ev(7, 'status', { status: 'running' }),
+      ev(8, 'tool', { tool_call_id: 'c1', content: 'Error: boom' }),
+      ev(9, 'session', { session: 'sess1' }),
+      ev(10, 'assistant', { content: 'Done.' }),
+      ev(11, 'status', { status: 'completed' }),
+    ];
+    expect(stepsOf(done)[0]).toMatchObject({ approval: true, result: 'Error: boom', state: 'failed' });
+    expect(fold(done).pendingApprovals).toEqual([]);
+    const failedEvents = [...waiting.slice(0, 3), ev(4, 'status', { status: 'failed', error: { code: 'external_offline', message: 'the device is offline' } })];
+    const failed = fold(failedEvents);
+    expect(failed.error).toBe('the device is offline');
+    expect(failed.errorCode).toBe('external_offline');
+    expect(stepsOf(failedEvents)[0]?.state).toBe('failed');
+  });
+
   test('toolLabel keeps the module tool names', () => {
     expect(toolLabel('knowledge__search')).toBe('search');
     expect(toolLabel('runs__ask')).toBe('ask');
@@ -332,6 +364,27 @@ describe('fold', () => {
     expect(firstTextArgument('{"path":"a.txt","content":"hi"}')).toBe('hi');
     expect(firstTextArgument('{"query":"price"}')).toBe('price');
     expect(firstTextArgument('oops')).toBe('');
+  });
+
+  test('external tool summaries name the command, the files or the compact arguments', () => {
+    const cases: [name: string, args: string, summary: ExternalToolSummary][] = [
+      ['Bash', '{"command":"ls -la","description":"list files"}', { kind: 'command', text: 'ls -la' }],
+      ['Bash', '{"command":["ls","-la"]}', { kind: 'command', text: 'ls -la' }],
+      ['Write', '{"file_path":"/tmp/a.txt","content":"hi"}', { kind: 'file', text: '/tmp/a.txt' }],
+      ['Edit', '{"file_path":"a.txt","old_string":"x","new_string":"y"}', { kind: 'file', text: 'a.txt' }],
+      ['MultiEdit', '{"file_path":"a.txt","edits":[{"old_string":"x","new_string":"y"}]}', { kind: 'file', text: 'a.txt' }],
+      ['shell', `{"command":"/bin/bash -lc 'printf hello'","cwd":"/tmp/work"}`, { kind: 'command', text: "/bin/bash -lc 'printf hello'" }],
+      ['apply_patch', `{"changes":[{"path":"/workspace/out.txt","kind":{"type":"add"},"diff":"hi\\n"}]}`, { kind: 'file', text: '/workspace/out.txt' }],
+      ['apply_patch', '{"changes":[{"path":"a.txt"},{"path":"b.txt"}]}', { kind: 'file', text: 'a.txt, b.txt' }],
+      ['apply_patch', '{"changes":"*** Begin Patch\\n*** Update File: src/a.ts\\n@@\\n-x\\n+y\\n*** End Patch"}', { kind: 'file', text: 'src/a.ts' }],
+      ['write', '{"filePath":"src/a.ts","content":"x"}', { kind: 'file', text: 'src/a.ts' }],
+      ['run_command', '{"command":"npm test","description":"run tests"}', { kind: 'command', text: 'npm test' }],
+      ['grep', '{"pattern":"TODO","path":"src"}', { kind: 'other', text: 'pattern=TODO, path=src' }],
+      ['mcp__docs__search', '{"query":"price","limit":5}', { kind: 'other', text: 'query=price, limit=5' }],
+      ['weird', 'not json', { kind: 'other', text: 'not json' }],
+      ['edit', '{}', { kind: 'file', text: '' }],
+    ];
+    for (const [name, args, want] of cases) expect(externalSummary(name, args), `${name} ${args}`).toEqual(want);
   });
 });
 

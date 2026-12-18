@@ -35,8 +35,10 @@ export default function Start() {
   const fallback = t('agent.default');
   const nameOf = (x: Agent) => agentName(x, fallback);
   const shown = selected ?? { color: '', description: '', id: selectedId, name: '' };
+  const unavailable = withAgent && agents.data !== undefined && !selected;
 
   const create = async (info: SendInfo) => {
+    if (unavailable) throw new Error(t('errors.not_found'));
     const conversation = await send<Conversation>('POST', '/v1/chat/conversations', {
       agent: selectedId,
       approve: info.approve,
@@ -86,8 +88,9 @@ export default function Start() {
           ) : undefined
         }
         changes={agentChanges(selected, options.data?.toolsets)}
+        external={!!selected?.external}
         onSend={create}
-        settings={selected?.model ? { model: selected.model } : undefined}
+        settings={!selected?.external && selected?.model ? { model: selected.model } : undefined}
         onText={setText}
         placeholder={withAgent ? t('agent.placeholder', { name: nameOf(shown) }) : t('start.placeholder')}
         text={text}
