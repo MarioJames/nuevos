@@ -13,6 +13,23 @@ func shellCommand(command string) *exec.Cmd {
 	return exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command)
 }
 
+// setProcessGroup is a no-op on Windows: killProcessTree stops the whole
+// tree with taskkill.
+func setProcessGroup(cmd *exec.Cmd) {}
+
+// snapshotProcessTree is unused on Windows: taskkill /T finds the whole
+// tree while the program is alive.
+func snapshotProcessTree(cmd *exec.Cmd) []int { return nil }
+
+// interruptProcess is a no-op on Windows: there is no signal to send, and
+// killProcessTreeSaved stops the tree with taskkill after the grace.
+func interruptProcess(cmd *exec.Cmd) {}
+
+// killProcessTreeSaved is killProcessTree on Windows.
+func killProcessTreeSaved(cmd *exec.Cmd, saved []int) {
+	killProcessTree(cmd)
+}
+
 func killProcessTree(cmd *exec.Cmd) {
 	if cmd.Process == nil {
 		return

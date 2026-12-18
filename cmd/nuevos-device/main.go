@@ -566,9 +566,11 @@ func nextBackoff(current, max time.Duration) time.Duration {
 // returns nil when the context ends the run, and errUnknownDevice when
 // the server no longer accepts this device.
 func (c *client) serve(ctx context.Context) error {
+	serverURL = strings.TrimRight(c.cfg.Server, "/")
 	execCtx, cancelExec := context.WithCancel(ctx)
 	postCtx, cancelPost := context.WithCancel(context.Background())
 	defer cancelPost()
+	turns := newAgentTurns(c, postCtx)
 	sem := make(chan struct{}, maxConcurrentCalls)
 	var wg sync.WaitGroup
 	dispatch := func(msg callMessage) {
@@ -604,15 +606,39 @@ loop:
 	for {
 		started := time.Now()
 		err := c.stream(ctx, func(event, data string) bool {
-			if event != "call" {
-				return false
+			switch event {
+			case "call":
+				var msg callMessage
+				if jsonErr := json.Unmarshal([]byte(data), &msg); jsonErr != nil || msg.ID == "" {
+					c.logLine("ignoring a malformed call event")
+					return false
+				}
+				if msg.Kind == "agent" {
+					turns.start(execCtx, msg.ID, msg.Input)
+					return false
+				}
+				dispatch(msg)
+			case "decision":
+				var d struct {
+					Call    string `json:"call"`
+					Request string `json:"request"`
+					Allow   bool   `json:"allow"`
+				}
+				if jsonErr := json.Unmarshal([]byte(data), &d); jsonErr != nil {
+					c.logLine("ignoring a malformed decision event")
+					return false
+				}
+				turns.decide(d.Call, agentDecision{Request: d.Request, Allow: d.Allow})
+			case "cancel":
+				var d struct {
+					Call string `json:"call"`
+				}
+				if jsonErr := json.Unmarshal([]byte(data), &d); jsonErr != nil {
+					c.logLine("ignoring a malformed cancel event")
+					return false
+				}
+				turns.cancel(d.Call)
 			}
-			var msg callMessage
-			if jsonErr := json.Unmarshal([]byte(data), &msg); jsonErr != nil || msg.ID == "" {
-				c.logLine("ignoring a malformed call event")
-				return false
-			}
-			dispatch(msg)
 			return false
 		})
 		if ctx.Err() != nil {
@@ -640,9 +666,18 @@ loop:
 		backoff = nextBackoff(backoff, c.maxBackoff)
 	}
 	// Stopped: running commands are killed through execCtx, and results
-	// that are ready are still posted through postCtx.
+	// that are ready are still posted through postCtx. Agent turns are
+	// cancelled the same way and get a grace period to upload their last
+	// events before postCtx ends their uploads for good.
 	cancelExec()
 	wg.Wait()
+	finished := turns.finished()
+	select {
+	case <-finished:
+	case <-time.After(turnShutdownGrace):
+		cancelPost()
+		<-finished
+	}
 	if unknown {
 		return errUnknownDevice
 	}
