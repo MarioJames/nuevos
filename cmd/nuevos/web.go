@@ -9,7 +9,9 @@ import (
 
 // The page may load only its own code, and it may show apps in frames. Apps run
 // in a sandbox, see modules/apps. Nobody may show the page itself in a frame.
-const pagePolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; " +
+// 'wasm-unsafe-eval' lets the code highlighter compile its WebAssembly; it
+// allows no eval of scripts.
+const pagePolicy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; " +
 	"frame-src https: http://localhost:* http://127.0.0.1:*; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
 
 // serveWeb serves the built interface from a directory. Addresses without a file are
