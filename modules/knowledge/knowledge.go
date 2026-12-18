@@ -4,6 +4,7 @@ package knowledge
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/MarioJames/nuevos/module"
@@ -18,17 +19,17 @@ import (
 func Open(ctx context.Context, d module.Deps) (module.Parts, error) {
 	var cfg struct {
 		Embedding struct {
-			BaseURL   string `json:"base_url"`
-			APIKeyEnv string `json:"api_key_env"`
-			Model     string `json:"model"`
+			BaseURL      string `json:"base_url"`
+			APIKeySecret string `json:"api_key_secret"`
+			Model        string `json:"model"`
 		} `json:"embedding"`
 	}
 	if err := config.Read(d.Config, &cfg); err != nil {
 		return module.Parts{}, err
 	}
-	key, err := config.Secret(cfg.Embedding.APIKeyEnv)
+	key, err := config.Secret(ctx, d.Secrets, cfg.Embedding.APIKeySecret)
 	if err != nil {
-		return module.Parts{}, err
+		return module.Parts{}, fmt.Errorf("embedding: %w", err)
 	}
 	if err := config.HTTPURL(cfg.Embedding.BaseURL); err != nil {
 		return module.Parts{}, err

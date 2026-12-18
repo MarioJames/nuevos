@@ -5,6 +5,7 @@ package sandbox
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/MarioJames/nuevos/module"
@@ -12,10 +13,10 @@ import (
 	"github.com/MarioJames/nuevos/platform/config"
 )
 
-func Open(_ context.Context, d module.Deps) (module.Parts, error) {
+func Open(ctx context.Context, d module.Deps) (module.Parts, error) {
 	var cfg struct {
-		URL    string `json:"url"`
-		KeyEnv string `json:"key_env"`
+		URL       string `json:"url"`
+		KeySecret string `json:"key_secret"`
 	}
 	if err := config.Read(d.Config, &cfg); err != nil {
 		return module.Parts{}, err
@@ -23,9 +24,9 @@ func Open(_ context.Context, d module.Deps) (module.Parts, error) {
 	if err := config.HTTPURL(cfg.URL); err != nil {
 		return module.Parts{}, err
 	}
-	key, err := config.Secret(cfg.KeyEnv)
+	key, err := config.Secret(ctx, d.Secrets, cfg.KeySecret)
 	if err != nil {
-		return module.Parts{}, err
+		return module.Parts{}, fmt.Errorf("sandbox: %w", err)
 	}
 	client := &tools.Client{BaseURL: strings.TrimSuffix(cfg.URL, "/"), Key: key}
 	return module.Parts{Tools: &tools.Toolset{Client: client, Offers: d.Offers}}, nil

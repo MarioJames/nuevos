@@ -2,6 +2,7 @@
 package settings
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"github.com/MarioJames/nuevos/engine/internal/llm"
 	"github.com/MarioJames/nuevos/engine/internal/llm/anthropic"
 	"github.com/MarioJames/nuevos/engine/internal/llm/responses"
+	"github.com/MarioJames/nuevos/module"
 	"github.com/MarioJames/nuevos/platform/config"
 )
 
@@ -27,13 +29,13 @@ type Runtime struct {
 	Default string // the model of a run that names none
 }
 
-func Load(section json.RawMessage) (Runtime, error) {
+func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) (Runtime, error) {
 	var file struct {
 		DefaultModel string `json:"default_model"`
 		Models       map[string]struct {
 			Protocol        string `json:"protocol"`
 			BaseURL         string `json:"base_url"`
-			APIKeyEnv       string `json:"api_key_env"`
+			APIKeySecret    string `json:"api_key_secret"`
 			Model           string `json:"model"`
 			ContextWindow   int64  `json:"context_window"`
 			MaxOutputTokens int64  `json:"max_output_tokens"`
@@ -62,7 +64,7 @@ func Load(section json.RawMessage) (Runtime, error) {
 		if m.ContextWindow < 0 || m.MaxOutputTokens < 0 {
 			check(where, errors.New("context_window and max_output_tokens must not be negative"))
 		}
-		key, err := config.Secret(m.APIKeyEnv)
+		key, err := config.Secret(ctx, secrets, m.APIKeySecret)
 		check(where, err)
 		check(where, config.HTTPURL(m.BaseURL))
 		if m.Model == "" {

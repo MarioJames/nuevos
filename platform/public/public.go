@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"os"
 	"slices"
 	"strings"
 	"syscall"
@@ -46,16 +45,13 @@ func parse(list ...string) (out []netip.Prefix) {
 	return out
 }
 
-// Networks reads NUEVOS_ALLOW_NETWORKS: networks that can be reached although
-// they are not public, on every port. "10.1.0.0/16,192.168.7.5/32"
-func Networks() (out []netip.Prefix, err error) {
-	for s := range strings.SplitSeq(os.Getenv("NUEVOS_ALLOW_NETWORKS"), ",") {
-		if s = strings.TrimSpace(s); s == "" {
-			continue
-		}
-		p, err := netip.ParsePrefix(s)
+// Networks reads the setting platform.allow_networks: networks that can be
+// reached although they are not public, on every port. ["10.1.0.0/16", "192.168.7.5/32"]
+func Networks(list []string) (out []netip.Prefix, err error) {
+	for _, s := range list {
+		p, err := netip.ParsePrefix(strings.TrimSpace(s))
 		if err != nil {
-			return nil, fmt.Errorf("NUEVOS_ALLOW_NETWORKS: %w", err)
+			return nil, fmt.Errorf("allow_networks: %w", err)
 		}
 		out = append(out, p)
 	}

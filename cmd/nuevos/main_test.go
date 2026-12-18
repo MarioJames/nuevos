@@ -17,12 +17,10 @@ import (
 	"os/exec"
 
 	"github.com/MarioJames/nuevos/module"
-	"github.com/MarioJames/nuevos/platform/testdb"
 )
 
 // Upload a document, ask about it, and look at what the model was sent.
 func TestUploadAndAsk(t *testing.T) {
-	t.Setenv("K", "k")
 	var asked []string
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -47,9 +45,9 @@ func TestUploadAndAsk(t *testing.T) {
 		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"42"},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
 	}))
 	defer model.Close()
-	h, closeAll, err := build(context.Background(), testdb.New(t), "key", fmt.Appendf(nil, `{
-		"runs":{"models":{"m":{"base_url":%q,"api_key_env":"K"}}},
-		"knowledge":{"embedding":{"base_url":%q,"api_key_env":"K","model":"e"}}}`, model.URL, model.URL), true)
+	h, closeAll, err := build(context.Background(), withSecrets(t), "key", fmt.Appendf(nil, `{
+		"runs":{"models":{"m":{"base_url":%q,"api_key_secret":"k"}}},
+		"knowledge":{"embedding":{"base_url":%q,"api_key_secret":"k","model":"e"}}}`, model.URL, model.URL), true)
 	if err != nil {
 		t.Fatal(err)
 	}

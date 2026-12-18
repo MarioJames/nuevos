@@ -7,7 +7,7 @@ and serves a built web interface when configured.
 It is one program, `./cmd/nuevos`, containing the engine and the modules under
 `modules/`: `access` (people, workspaces, sign-in), `knowledge` (documents and
 search), `agents`, `chat`, `schedules` (start agents at set times), `web`,
-`sandbox` and `plugins` (see below). A module is on when the configuration file has a
+`sandbox` and `plugins` (see below). A module is on when the settings have a
 section with its name (`"knowledge": {...}`).
 
 ## Requirements
@@ -23,21 +23,22 @@ section with its name (`"knowledge": {...}`).
 # PostgreSQL with pgvector.
 docker run --rm -d --name nuevos-postgres -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5432:5432 pgvector/pgvector:pg17
 
-# Minimal configuration with one model.
-cat > nuevos.json <<'JSON'
-{"runs": {"models": {"gpt": {"base_url": "https://api.openai.com/v1", "api_key_env": "OPENAI_API_KEY", "model": "gpt-4.1-mini"}}}}
-JSON
-
-export OPENAI_API_KEY=sk-...
 export DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable'
-export NUEVOS_API_KEY=local-key
+export NUEVOS_SECRET_KEYS="k1:$(openssl rand -base64 32)"   # keep it: without it the secrets are lost
+
+# Secrets come from the standard input, never from the command line.
+echo local-key | go run ./cmd/nuevos secret set platform api_key
+echo sk-...    | go run ./cmd/nuevos secret set runs openai
+
+# Minimal settings with one model.
+echo '{"runs": {"models": {"gpt": {"base_url": "https://api.openai.com/v1", "api_key_secret": "openai", "model": "gpt-4.1-mini"}}}}' |
+  go run ./cmd/nuevos settings set -
 
 # Serve; `go run ./cmd/nuevos migrate` only updates the database and exits.
 go run ./cmd/nuevos
 ```
 
-`nuevos.example.json` shows every setting. The program does not start when an
-environment variable named by the configuration is missing or empty.
+`settings.example.json` shows every setting.
 
 ## Tool round trip with streaming
 
@@ -81,35 +82,54 @@ changed. Files are uploaded to `/v1/runs/files` and named in a message. See
 
 ## Configuration
 
-Secrets never appear in the JSON file; it names the environment variables that
-hold them.
+The settings are in the database, one JSON section for the program
+(`platform`), one for the engine (`runs`) and one for each module that is on.
+A setting never holds a secret; a field ending in `_secret` (and
+`access.login.secret`) names a secret of the same section, which is stored
+encrypted with `NUEVOS_SECRET_KEYS`.
+
+```sh
+nuevos settings get [section]          # print the settings
+nuevos settings set <file|->           # save the sections of a JSON object
+nuevos settings unset <section>...     # switch modules off; their data stays
+nuevos secret list                     # section, name and time; never a value
+nuevos secret set <section> <name>     # value from the standard input
+nuevos secret unset <section> <name>
+```
+
+`settings set` and `unset` build the whole program with the result and save
+nothing when that fails, so what was saved also starts. Every running
+instance switches to a change of settings or secrets within seconds: it builds
+anew, sends new requests there, and lets the previous build finish its work as
+on a normal shutdown. When the new build fails, the instance keeps the previous
+one and logs why. With Docker, run the commands with the same image and
+environment: `docker run --rm -i -e DATABASE_URL -e NUEVOS_SECRET_KEYS <image> settings set - < settings.json`.
 
 | Environment variable | Default | Meaning |
 | --- | --- | --- |
 | `DATABASE_URL` | required | PostgreSQL connection string. |
-| `NUEVOS_API_KEY` | required | Bearer key for trusted backends calling `/v1`. |
-| `NUEVOS_CONFIG` | `nuevos.json` | Configuration file. |
+| `NUEVOS_SECRET_KEYS` | empty | Keys that encrypt stored secrets: `name:<base64 of 32 bytes>,...`. The first key encrypts, the others also decrypt. Rotation: add the new key behind the old one and release; move it to the front and release; remove the old one and release. Generate one with `openssl rand -base64 32`. Required once a secret is stored, which every working setup has. Keep it apart from the database and its backups. |
 | `NUEVOS_LISTEN` | `127.0.0.1:3011` | Listen address. |
-| `NUEVOS_ALLOW_NETWORKS` | empty | Networks such as `10.1.0.0/16,192.168.7.5/32` that agents may read web pages from and people may import skills from, on every port. Without it only public addresses. |
-| `NUEVOS_SECRET_KEYS` | empty | Keys that encrypt stored module secrets: `name:<base64 of 32 bytes>,...`. The first key encrypts, the others also decrypt. Rotation: add the new key behind the old one and release; move it to the front and release; remove the old one and release. Generate one with `openssl rand -base64 32`. Required once a module stores a secret. |
 | `NUEVOS_WEB` | empty | Directory with the built web interface; empty serves only the API. |
-| `NUEVOS_INTERNAL_URL` | empty | Address under which other instances reach this one, such as `http://10.0.0.5:3011`. With it a client receives streamed text from whichever instance it is connected to; without it it gets only finished steps. |
+| `NUEVOS_INTERNAL_URL` | empty | Address under which other instances reach this one, such as `http://10.0.0.5:3011`. Each instance has its own. With it a client receives streamed text from whichever instance it is connected to; without it it gets only finished steps. |
 
-| Setting in `nuevos.json` | Default | Meaning |
+| Setting | Default | Meaning |
 | --- | --- | --- |
+| secret `platform` / `api_key` | required | Bearer key for trusted backends calling `/v1`; the instances use it among themselves too. |
+| `platform.allow_networks` | none | Networks such as `["10.1.0.0/16", "192.168.7.5/32"]` that agents may read web pages from and people may import plugins from, on every port. Without it only public addresses. |
 | `runs.default_model` | first by name | Model of a run that names none. |
 | `runs.models.<name>.protocol` | `openai-chat` | `openai-chat`, `openai-responses` or `anthropic`. |
-| `runs.models.<name>.base_url`, `api_key_env` | required | Provider base URL; environment variable holding its API key. |
+| `runs.models.<name>.base_url`, `api_key_secret` | required | Provider base URL; secret of `runs` holding its API key. |
 | `runs.models.<name>.model` | entry name | Provider model name. |
 | `runs.models.<name>.images` | `false` | The model understands pictures. |
 | `runs.models.<name>.context_window` | | Input limit in tokens. At 80% older messages are replaced by a summary; without it history is never shortened. |
 | `runs.models.<name>.max_output_tokens` | | Output cap per model call (`anthropic`: 8192 when not set). |
-| `web.search.provider` | required | `searxng` (with `base_url`; the instance must allow the format `json`) or `tavily` (with `api_key_env`). |
-| `sandbox.url`, `key_env` | required | Address of an [Onlyboxes](https://github.com/coolfan1024/onlyboxes) console, and the variable with its JIT signing key. Give its workers a network without a way out. |
+| `web.search.provider` | required | `searxng` (with `base_url`; the instance must allow the format `json`) or `tavily` (with `api_key_secret`). |
+| `sandbox.url`, `key_secret` | required | Address of an [Onlyboxes](https://github.com/coolfan1024/onlyboxes) console, and the secret of `sandbox` with its JIT signing key. Give its workers a network without a way out. |
 | `plugins.dir`, `allow` | | A folder with one folder for each plugin of the company, and for each of these plugins the workspace IDs that may use it, or `["*"]`. |
-| `knowledge.embedding.base_url`, `api_key_env`, `model` | required when `knowledge` is on | OpenAI-compatible embedding endpoint (1024 dimensions), env var holding its API key, model. |
-| `access.login.issuer`, `client_id`, `client_secret_env`, `url` | | OpenID Connect sign-in; see below. |
-| `access`, `knowledge`, `schedules`, `plugins`, … | off | A top-level section with the module's name turns the module on. `knowledge` needs `embedding`, `access` may have `login`, and `{}` is enough for the others. |
+| `knowledge.embedding.base_url`, `api_key_secret`, `model` | required when `knowledge` is on | OpenAI-compatible embedding endpoint (1024 dimensions), secret of `knowledge` holding its API key, model. |
+| `access.login.issuer`, `client_id`, `secret`, `url` | | OpenID Connect sign-in; see below. |
+| `access`, `knowledge`, `schedules`, `plugins`, … | off | A section with the module's name turns the module on. `knowledge` needs `embedding`, `access` may have `login`, and `{}` is enough for the others. |
 
 ## Sign-in and permissions
 
@@ -117,15 +137,17 @@ Add a `login` object to `access` to sign people in with OpenID Connect:
 
 ```json
 "access": {
-  "login": {"issuer": "https://id.example.com", "client_id": "nuevos", "client_secret_env": "OIDC_CLIENT_SECRET", "url": "https://nuevos.example.com"}
+  "login": {"issuer": "https://id.example.com", "client_id": "nuevos", "secret": "oidc", "url": "https://nuevos.example.com"}
 }
 ```
+
+and save the client secret with `nuevos secret set access oidc`.
 
 The redirect URI is `<url>/v1/access/callback`; `GET /v1/access/login?to=/path`
 starts sign-in and the provider decides who may sign in. On first sign-in a
 person gets a workspace of their own and is its owner.
 
-Without `login`, only backends with `NUEVOS_API_KEY` can call `/v1`. They send
+Without `login`, only backends with the API key can call `/v1`. They send
 `Authorization: Bearer <key>`, `X-Tenant-ID`, optionally `X-Subject-ID` to act
 for a person with that person's rights, and optionally `X-Limit` with JSON such
 as `{"knowledge:read":"all"}`; `X-Limit` only narrows the rights already held.
@@ -167,8 +189,8 @@ get each of them, or `*`.
 | Servers that start a program, hooks and anything else | Ignored, and listed as such. |
 
 Values in headers and addresses are written `${KEY}`. People fill them in; for a
-plugin of the company they come from the environment of the server when a
-variable has that name. When an update moves a service to another address, what
+plugin of the company they come from the secret `<plugin>/<KEY>` of the section
+`plugins` when it is set (`nuevos secret set plugins docs/TOKEN`). When an update moves a service to another address, what
 people saved for the plugin is deleted, and they connect again.
 
 A run keeps the tools that it started with, so a plugin that is installed or
@@ -260,7 +282,7 @@ It returns `module.Parts`: `Tools` (a `module.Toolset`, tools offered as
 and handlers for received facts, retried after errors and crashes) and `Close`.
 
 After adding or removing a module, update the list and enable it with a
-section of the same name in `nuevos.json`:
+section of the same name in the settings:
 
 ```sh
 go run ./cmd/pack
@@ -269,7 +291,7 @@ go run ./cmd/pack -o dist -modules access,knowledge
 
 The first command writes `cmd/nuevos/modules_gen.go` (do not edit it by hand);
 the second builds a program with only the listed modules into `dist/nuevos`.
-`nuevos.example.json` has a section for every module.
+`settings.example.json` has a section for every module.
 
 ## Development and tests
 

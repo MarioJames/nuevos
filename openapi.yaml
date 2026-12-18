@@ -14,7 +14,7 @@ info:
 
     `GET /health` is public. With OpenID Connect sign-in configured, a browser
     uses its session cookie. Otherwise only trusted backends call `/v1`: send
-    `Authorization: Bearer <NUEVOS_API_KEY>` and `X-Tenant-ID` (1 to 200
+    `Authorization: Bearer <API key>` (secret `platform` / `api_key`) and `X-Tenant-ID` (1 to 200
     characters), optionally `X-Subject-ID` to act for a person, and optionally
     `X-Limit` with JSON such as `{"knowledge:read":"all"}`, which only narrows
     existing rights.
@@ -507,7 +507,7 @@ components:
       type: http
       scheme: bearer
       description: |
-        `NUEVOS_API_KEY` for trusted backends. When OpenID Connect sign-in is
+        The API key (secret `platform` / `api_key`) for trusted backends. When OpenID Connect sign-in is
         configured, browsers may use the session cookie instead.
   parameters:
     TenantID:

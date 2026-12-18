@@ -5,15 +5,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/MarioJames/nuevos/platform/testdb"
 )
 
 // What every module gets without writing it.
 func TestSharedRules(t *testing.T) {
-	t.Setenv("K", "k")
-	h, closeAll, err := build(context.Background(), testdb.New(t), "key", []byte(`{"runs":{"models":{"m":{"base_url":"http://127.0.0.1:1","api_key_env":"K"}}},
-		"knowledge":{"embedding":{"base_url":"http://127.0.0.1:1","api_key_env":"K","model":"e"}}}`), true)
+	h, closeAll, err := build(context.Background(), withSecrets(t), "key", []byte(`{"runs":{"models":{"m":{"base_url":"http://127.0.0.1:1","api_key_secret":"k"}}},
+		"knowledge":{"embedding":{"base_url":"http://127.0.0.1:1","api_key_secret":"k","model":"e"}}}`), true)
 	if err != nil {
 		t.Fatal(err)
 	}

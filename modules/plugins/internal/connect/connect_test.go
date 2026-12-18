@@ -344,8 +344,13 @@ func TestValues(t *testing.T) {
 	}
 
 	// The company brings the value along.
-	t.Setenv("TOKEN", "s3cret")
 	f.plugins[0].Company = true
+	f.want("values", "bob", "POST", "/connections/stock/stock/check", "")
+	if err := pgx.BeginFunc(context.Background(), f.s.DB, func(tx pgx.Tx) error {
+		return f.s.Secrets.Put(context.Background(), tx, "", "stock/TOKEN", server.NewSecret("s3cret"))
+	}); err != nil {
+		t.Fatal(err)
+	}
 	f.want("connected", "bob", "POST", "/connections/stock/stock/check", "")
 }
 

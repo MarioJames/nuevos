@@ -19,10 +19,10 @@ import (
 func Open(ctx context.Context, d module.Deps) (module.Parts, error) {
 	var cfg struct {
 		Login *struct {
-			Issuer          string `json:"issuer"`
-			ClientID        string `json:"client_id"`
-			ClientSecretEnv string `json:"client_secret_env"`
-			URL             string `json:"url"`
+			Issuer   string `json:"issuer"`
+			ClientID string `json:"client_id"`
+			Secret   string `json:"secret"` // names the stored client secret
+			URL      string `json:"url"`
 		} `json:"login"`
 	}
 	if err := config.Read(d.Config, &cfg); err != nil {
@@ -33,9 +33,9 @@ func Open(ctx context.Context, d module.Deps) (module.Parts, error) {
 		if cfg.Login.ClientID == "" {
 			return module.Parts{}, fmt.Errorf("access login: client_id is required")
 		}
-		secret, err := config.Secret(cfg.Login.ClientSecretEnv)
+		secret, err := config.Secret(ctx, d.Secrets, cfg.Login.Secret)
 		if err != nil {
-			return module.Parts{}, err
+			return module.Parts{}, fmt.Errorf("access login: %w", err)
 		}
 		if err := config.HTTPURL(cfg.Login.Issuer); err != nil {
 			return module.Parts{}, err

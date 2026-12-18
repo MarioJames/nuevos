@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"net/netip"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -38,8 +39,10 @@ type Deps struct {
 	Migrate func(context.Context, fs.FS) error // migrations/*.sql of the module
 	Publish Publish                            // a fact, for whoever receives it
 	Enqueue Publish                            // work of the module itself, named in Parts.Work
-	Secrets Secrets
+	Secrets Secrets                            // the module's own; tenant "" holds those of its section
 	Offers  *Offers
+	// Networks may be reached although they are not public (platform.allow_networks).
+	Networks []netip.Prefix
 }
 
 // Secrets keeps keys and passwords encrypted, apart from the tables of the

@@ -1,13 +1,17 @@
-// Package config holds what every section of the configuration needs. Secrets
-// stay in environment variables that the file names, so the file is safe to commit.
+// Package config holds what every section of the configuration needs. The
+// sections are stored in the database; a secret is stored apart, encrypted, and
+// a section names it.
 package config
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
-	"os"
+
+	"github.com/MarioJames/nuevos/module"
 )
 
 // Read decodes one JSON file or section strictly: a typo must not silently turn something off.
@@ -26,18 +30,18 @@ func HTTPURL(s string) error {
 	return nil
 }
 
-// Secret reads the environment variable that a setting names.
-func Secret(env string) (string, error) {
-	if v := os.Getenv(env); env != "" && v != "" {
-		return v, nil
+// Secret reads a secret of the section that the setting names. It was saved
+// with "nuevos secret set <section> <name>".
+func Secret(ctx context.Context, secrets module.Secrets, name string) (string, error) {
+	if name == "" {
+		return "", errors.New("the name of a secret is missing")
 	}
-	return "", fmt.Errorf("environment variable %q is empty", env)
-}
-
-// Env returns an environment variable or its default.
-func Env(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+	v, err := secrets.Get(ctx, "", name)
+	if errors.Is(err, module.ErrNoSecret) {
+		return "", fmt.Errorf("the secret %q is not set", name)
 	}
-	return fallback
+	if err != nil {
+		return "", err
+	}
+	return v.Reveal(), nil
 }

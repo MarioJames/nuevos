@@ -1,20 +1,22 @@
 package settings
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/MarioJames/nuevos/engine/internal/llm/anthropic"
+	"github.com/MarioJames/nuevos/module"
+	"github.com/MarioJames/nuevos/server"
 )
 
 // The example documents every setting, so it has to load.
 func TestExampleLoads(t *testing.T) {
-	for _, env := range []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "LOCAL_MODEL_API_KEY"} {
-		t.Setenv(env, "value of "+env)
-	}
-	b, err := os.ReadFile("../../../nuevos.example.json")
+	b, err := os.ReadFile("../../../settings.example.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +24,7 @@ func TestExampleLoads(t *testing.T) {
 	if err := json.Unmarshal(b, &file); err != nil {
 		t.Fatal(err)
 	}
-	c, err := Load(file["runs"])
+	c, err := Load(context.Background(), file["runs"], secrets{"openai": "o", "anthropic": "a", "local": "l"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,13 +35,24 @@ func TestExampleLoads(t *testing.T) {
 }
 
 func TestMistakesAreReportedTogether(t *testing.T) {
-	_, err := Load(json.RawMessage(`{"models":{"a":{"base_url":"ftp://x","api_key_env":"NOT_SET_A"},"b":{"protocol":"soap","base_url":"http://x","api_key_env":"NOT_SET_B"}}}`))
-	for _, want := range []string{"ftp://x", "NOT_SET_A", "NOT_SET_B", "soap"} {
+	_, err := Load(context.Background(), json.RawMessage(`{"models":{"a":{"base_url":"ftp://x","api_key_secret":"not-set-a"},"b":{"protocol":"soap","base_url":"http://x","api_key_secret":"not-set-b"}}}`), secrets{})
+	for _, want := range []string{"ftp://x", "not-set-a", "not-set-b", "soap"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("error does not mention %s: %v", want, err)
 		}
 	}
-	if _, err := Load(json.RawMessage(`{"modles":{}}`)); err == nil || !strings.Contains(err.Error(), "modles") {
+	if _, err := Load(context.Background(), json.RawMessage(`{"modles":{}}`), secrets{}); err == nil || !strings.Contains(err.Error(), "modles") {
 		t.Errorf("typo: %v", err)
 	}
 }
+
+type secrets map[string]string
+
+func (s secrets) Get(_ context.Context, _, name string) (server.Secret, error) {
+	if v, ok := s[name]; ok {
+		return server.NewSecret(v), nil
+	}
+	return server.Secret{}, module.ErrNoSecret
+}
+func (secrets) Put(context.Context, pgx.Tx, string, string, server.Secret) error { return nil }
+func (secrets) Delete(context.Context, pgx.Tx, string, string) error             { return nil }

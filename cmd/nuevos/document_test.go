@@ -6,18 +6,15 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strings"
 	"testing"
 
 	"github.com/MarioJames/nuevos/platform/host"
-	"github.com/MarioJames/nuevos/platform/testdb"
 )
 
 // openapi.json is what the web interface takes its types from.
 // UPDATE=1 go test ./cmd/nuevos -run TestDocument writes it.
 func TestDocument(t *testing.T) {
-	h, err := host.New(context.Background(), testdb.New(t))
+	h, err := host.New(context.Background(), withSecrets(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,8 +45,6 @@ func TestDocument(t *testing.T) {
 	}
 }
 
-var inEnvironment = regexp.MustCompile(`"[A-Z][A-Z0-9_]{3,}"`)
-
 // stockPlugin is a folder with the plugin that the example names.
 func stockPlugin(t *testing.T) string {
 	dir := t.TempDir()
@@ -58,23 +53,20 @@ func stockPlugin(t *testing.T) string {
 	return dir
 }
 
-// example is nuevos.example.json. It shows every module, so it must have a
+// example is settings.example.json. It shows every module, so it must have a
 // section for each, and the program must accept it.
 func example(t *testing.T) (sections map[string]json.RawMessage) {
 	t.Helper()
-	b, err := os.ReadFile("../../nuevos.example.json")
+	b, err := os.ReadFile("../../settings.example.json")
 	if err != nil {
 		t.Fatal(err)
-	}
-	for _, name := range inEnvironment.FindAllString(string(b), -1) {
-		t.Setenv(strings.Trim(name, `"`), "set")
 	}
 	if err := json.Unmarshal(b, &sections); err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range modules {
 		if sections[m.Name] == nil {
-			t.Fatalf("nuevos.example.json has no section for module %q", m.Name)
+			t.Fatalf("settings.example.json has no section for module %q", m.Name)
 		}
 	}
 	// The folder of the example is not on this machine.

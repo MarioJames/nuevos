@@ -13,8 +13,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/MarioJames/nuevos/platform/testdb"
 )
 
 type scheduleModel struct {
@@ -51,9 +49,8 @@ type scheduleDo func(who, method, path, body string, head ...string) (int, strin
 
 func schedulesProgram(t *testing.T, modelURL string, instances int) ([]scheduleDo, string) {
 	t.Helper()
-	t.Setenv("K", "k")
-	url := testdb.New(t)
-	config := fmt.Sprintf(`{"runs":{"models":{"m":{"base_url":%q,"api_key_env":"K"}}},"access":{},"knowledge":{"embedding":{"base_url":%q,"api_key_env":"K","model":"e"}},"schedules":{}}`, modelURL, modelURL)
+	url := withSecrets(t)
+	config := fmt.Sprintf(`{"runs":{"models":{"m":{"base_url":%q,"api_key_secret":"k"}}},"access":{},"knowledge":{"embedding":{"base_url":%q,"api_key_secret":"k","model":"e"}},"schedules":{}}`, modelURL, modelURL)
 	var dos []scheduleDo
 	for range instances {
 		h, closeAll, err := build(context.Background(), url, "key", []byte(config), true)

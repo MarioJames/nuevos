@@ -10,7 +10,6 @@ import (
 	"maps"
 	"net/netip"
 	"net/url"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -250,6 +249,7 @@ func (s *Service) fill(ctx context.Context, t target) (endpoint, []string, error
 		return endpoint{}, nil, err
 	}
 	e, missing := endpoint{headers: map[string]string{}}, []string{}
+	var failed error
 	value := func(key string) string {
 		i := slices.IndexFunc(t.plugin.Values, func(v pack.Value) bool { return v.Key == key })
 		var v pack.Value
@@ -257,8 +257,12 @@ func (s *Service) fill(ctx context.Context, t target) (endpoint, []string, error
 			v = t.plugin.Values[i]
 		}
 		got := ""
-		if t.plugin.Company {
-			got = os.Getenv(key)
+		if t.plugin.Company { // saved with "nuevos secret set plugins <plugin>/<key>"
+			v, err := s.Secrets.Get(ctx, "", t.plugin.Name+"/"+key)
+			if err != nil && !errors.Is(err, module.ErrNoSecret) {
+				failed = err
+			}
+			got = v.Reveal()
 		}
 		if got == "" {
 			got = mine[key]
@@ -296,7 +300,7 @@ func (s *Service) fill(ctx context.Context, t target) (endpoint, []string, error
 		}
 		e.headers[name] = v
 	}
-	return e, missing, nil
+	return e, missing, failed
 }
 
 // escape makes a value safe in a path and in a query.

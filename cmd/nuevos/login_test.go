@@ -20,8 +20,6 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/jackc/pgx/v5"
-
-	"github.com/MarioJames/nuevos/platform/testdb"
 )
 
 // fakeOIDC is a small OpenID provider: discovery, authorize, token and JWKS.
@@ -190,14 +188,12 @@ func (p *fakeOIDC) token(w http.ResponseWriter, r *http.Request) {
 // startLogin builds the whole program. An empty issuer turns browser sign-in off.
 func startLogin(t *testing.T, issuer string) (database string, do func(method, path string, cookies []*http.Cookie, head map[string]string) (int, http.Header, string)) {
 	t.Helper()
-	t.Setenv("K", "k")
-	t.Setenv("OIDC_CLIENT_SECRET", "oidc-secret")
-	database = testdb.New(t)
+	database = withSecrets(t)
 	access := `{}`
 	if issuer != "" {
-		access = fmt.Sprintf(`{"login":{"issuer":%q,"client_id":"nuevos","client_secret_env":"OIDC_CLIENT_SECRET","url":"http://nuevos.test"}}`, issuer)
+		access = fmt.Sprintf(`{"login":{"issuer":%q,"client_id":"nuevos","secret":"oidc","url":"http://nuevos.test"}}`, issuer)
 	}
-	config := fmt.Appendf(nil, `{"runs":{"models":{"m":{"base_url":"http://127.0.0.1:1","api_key_env":"K"}}},"access":%s,"knowledge":{"embedding":{"base_url":"http://127.0.0.1:1","api_key_env":"K","model":"e"}}}`, access)
+	config := fmt.Appendf(nil, `{"runs":{"models":{"m":{"base_url":"http://127.0.0.1:1","api_key_secret":"k"}}},"access":%s,"knowledge":{"embedding":{"base_url":"http://127.0.0.1:1","api_key_secret":"k","model":"e"}}}`, access)
 	h, closeAll, err := build(context.Background(), database, "key", config, true)
 	if err != nil {
 		t.Fatal(err)

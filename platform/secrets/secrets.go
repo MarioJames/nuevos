@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -185,4 +186,16 @@ func (p *part) Get(ctx context.Context, tenant, name string) (server.Secret, err
 func (p *part) Delete(ctx context.Context, tx pgx.Tx, tenant, name string) error {
 	_, err := tx.Exec(ctx, `DELETE FROM platform.secrets WHERE module = $1 AND tenant = $2 AND name = $3`, p.mod, tenant, name)
 	return err
+}
+
+// Entry names a secret of a section, never its value.
+type Entry struct {
+	Section, Name string
+	UpdatedAt     time.Time
+}
+
+// Sections lists the secrets that sections name (tenant "").
+func Sections(ctx context.Context, db *pgxpool.Pool) ([]Entry, error) {
+	rows, _ := db.Query(ctx, `SELECT module, name, updated_at FROM platform.secrets WHERE tenant = '' ORDER BY module, name`)
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Entry])
 }

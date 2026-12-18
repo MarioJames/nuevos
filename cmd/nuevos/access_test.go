@@ -13,11 +13,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/MarioJames/nuevos/platform/testdb"
 )
 
-const all = `{"runs":{"models":{"m":{"base_url":%q,"api_key_env":"K"}}},"access":{},"knowledge":{"embedding":{"base_url":%q,"api_key_env":"K","model":"e"}}}`
+const all = `{"runs":{"models":{"m":{"base_url":%q,"api_key_secret":"k"}}},"access":{},"knowledge":{"embedding":{"base_url":%q,"api_key_secret":"k","model":"e"}}}`
 
 // people starts the program. Ann owns workspace "t" and Bob owns "w-bob".
 func people(t *testing.T, model string) (do func(who, method, path, body string, head ...string) (int, string), url string) {
@@ -28,8 +26,7 @@ func people(t *testing.T, model string) (do func(who, method, path, body string,
 // peopleWith starts the program with a configuration of the test.
 func peopleWith(t *testing.T, config []byte) (do func(who, method, path, body string, head ...string) (int, string), url string) {
 	t.Helper()
-	t.Setenv("K", "k")
-	url = testdb.New(t)
+	url = withSecrets(t)
 	h, closeAll, err := build(context.Background(), url, "key", config, true)
 	if err != nil {
 		t.Fatal(err)

@@ -24,8 +24,8 @@ import (
 
 // TestModules checks every module of this build. It names no module, table or route of its own, except the access tables people() inserts (access_test.go).
 func TestModules(t *testing.T) {
-	sections := example(t) // fails when a module has no section in nuevos.example.json
-	url := testdb.New(t)
+	sections := example(t) // fails when a module has no section in settings.example.json
+	url := withSecrets(t)
 	handler, h, closeAll := openEveryModule(t, url, sections)
 	defer closeAll()
 	sql(t, url, `INSERT INTO access.users SELECT p, 'test', p, p, '' FROM unnest('{ann,bob}'::text[]) p`, `INSERT INTO access.workspaces VALUES ('t', 'Ann'), ('w-bob', 'Bob')`, `INSERT INTO access.members VALUES ('t', 'ann', 'owner'), ('w-bob', 'bob', 'owner')`)
@@ -173,7 +173,7 @@ func openEveryModule(t *testing.T, url string, sections map[string]json.RawMessa
 	for _, m := range modules {
 		must(t, h.Open(ctx, m, sections[m.Name]))
 	}
-	runs, stop, err := engine.Open(ctx, h.DB, h.Server, sections[engine.Name], h.Tools, h.Offers, h.Queue.Publish, engine.Peers{})
+	runs, stop, err := engine.Open(ctx, h.DB, h.Server, sections[engine.Name], h.Secrets(engine.Name), h.Tools, h.Offers, h.Queue.Publish, engine.Peers{})
 	must(t, err)
 	h.Server.Mux().Handle("/v1/runs", runs)
 	h.Server.Mux().Handle("/v1/runs/", runs)

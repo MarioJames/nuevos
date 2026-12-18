@@ -30,8 +30,8 @@ const drainTimeout = 20 * time.Second
 // service key, which is the same everywhere. URL is the address of this instance.
 type Peers struct{ URL, Key string }
 
-func Open(ctx context.Context, db *pgxpool.Pool, who *server.Server, config json.RawMessage, toolsets map[string]module.Toolset, offers *module.Offers, publish module.Publish, peers Peers) (http.Handler, func(), error) {
-	cfg, err := settings.Load(config)
+func Open(ctx context.Context, db *pgxpool.Pool, who *server.Server, config json.RawMessage, secrets module.Secrets, toolsets map[string]module.Toolset, offers *module.Offers, publish module.Publish, peers Peers) (http.Handler, func(), error) {
+	cfg, err := settings.Load(ctx, config, secrets)
 	if err != nil {
 		return nil, nil, err
 	}

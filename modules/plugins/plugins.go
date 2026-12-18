@@ -10,7 +10,6 @@ import (
 	"github.com/MarioJames/nuevos/modules/plugins/internal/installed"
 	"github.com/MarioJames/nuevos/modules/plugins/internal/store"
 	"github.com/MarioJames/nuevos/platform/config"
-	"github.com/MarioJames/nuevos/platform/public"
 )
 
 func Open(ctx context.Context, d module.Deps) (module.Parts, error) {
@@ -24,15 +23,11 @@ func Open(ctx context.Context, d module.Deps) (module.Parts, error) {
 	if err := d.Migrate(ctx, store.Migrations); err != nil {
 		return module.Parts{}, err
 	}
-	networks, err := public.Networks()
-	if err != nil {
-		return module.Parts{}, err
-	}
-	own := &installed.Service{DB: d.DB, Allow: networks}
+	own := &installed.Service{DB: d.DB, Allow: d.Networks}
 	if err := own.Company(cfg.Dir, cfg.Allow); err != nil {
 		return module.Parts{}, err
 	}
-	remote := &connect.Service{DB: d.DB, Secrets: d.Secrets, Allow: networks, Plugins: own.Plugins}
+	remote := &connect.Service{DB: d.DB, Secrets: d.Secrets, Allow: d.Networks, Plugins: own.Plugins}
 	own.Forget = remote.Forget
 	own.Routes(d.API)
 	remote.Routes(d.API)

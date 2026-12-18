@@ -1,11 +1,16 @@
 {
+  "platform": {
+    "allow_networks": [
+      "10.1.0.0/16"
+    ]
+  },
   "runs": {
     "default_model": "gpt-4.1-mini",
     "models": {
       "gpt-4.1-mini": {
         "protocol": "openai-responses",
         "base_url": "https://api.openai.com/v1",
-        "api_key_env": "OPENAI_API_KEY",
+        "api_key_secret": "openai",
         "model": "gpt-4.1-mini",
         "context_window": 1047576,
         "max_output_tokens": 32768,
@@ -14,7 +19,7 @@
       "claude-sonnet-5-5": {
         "protocol": "anthropic",
         "base_url": "https://api.anthropic.com",
-        "api_key_env": "ANTHROPIC_API_KEY",
+        "api_key_secret": "anthropic",
         "context_window": 200000,
         "max_output_tokens": 64000,
         "images": true
@@ -22,7 +27,7 @@
       "local-qwen": {
         "protocol": "openai-chat",
         "base_url": "http://127.0.0.1:8000/v1",
-        "api_key_env": "LOCAL_MODEL_API_KEY",
+        "api_key_secret": "local",
         "model": "qwen3-32b",
         "context_window": 32768,
         "max_output_tokens": 4096
@@ -32,7 +37,7 @@
   "knowledge": {
     "embedding": {
       "base_url": "https://api.openai.com/v1",
-      "api_key_env": "OPENAI_API_KEY",
+      "api_key_secret": "openai",
       "model": "text-embedding-3-small"
     }
   },
@@ -40,7 +45,7 @@
     "login": {
       "issuer": "https://id.example.com",
       "client_id": "nuevos",
-      "client_secret_env": "OIDC_CLIENT_SECRET",
+      "secret": "oidc",
       "url": "https://nuevos.example.com"
     }
   },
@@ -54,7 +59,7 @@
   },
   "sandbox": {
     "url": "http://onlyboxes:8089",
-    "key_env": "SANDBOX_KEY"
+    "key_secret": "jit"
   },
   "schedules": {},
   "plugins": {

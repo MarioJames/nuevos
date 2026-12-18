@@ -4,10 +4,12 @@ package host
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"net/http"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"github.com/MarioJames/nuevos/platform/postgres"
 	"github.com/MarioJames/nuevos/platform/queue"
 	"github.com/MarioJames/nuevos/platform/secrets"
+	"github.com/MarioJames/nuevos/platform/settings"
 	"github.com/MarioJames/nuevos/server"
 )
 
@@ -30,8 +33,10 @@ type Host struct {
 	Names  []string // open modules
 	Tools  map[string]module.Toolset
 	Offers *module.Offers
-	vault  *secrets.Vault
-	close  []func()
+	// Networks may be reached although they are not public; set it before Open.
+	Networks []netip.Prefix
+	vault    *secrets.Vault
+	close    []func()
 }
 
 func New(ctx context.Context, databaseURL string, auth ...server.Authenticator) (*Host, error) {
@@ -39,7 +44,7 @@ func New(ctx context.Context, databaseURL string, auth ...server.Authenticator) 
 	if err != nil {
 		return nil, err
 	}
-	if err := queue.Migrate(ctx, pool); err != nil {
+	if err := errors.Join(queue.Migrate(ctx, pool), settings.Migrate(ctx, pool)); err != nil {
 		pool.Close()
 		return nil, err
 	}
@@ -51,8 +56,11 @@ func New(ctx context.Context, databaseURL string, auth ...server.Authenticator) 
 	return &Host{vault: vault, DB: pool, Server: server.New("nuevos", auth...), Queue: queue.New(pool), Names: []string{}, Tools: map[string]module.Toolset{}, Offers: &module.Offers{}}, nil
 }
 
+// Secrets are those of a section that is not a module, such as "runs".
+func (h *Host) Secrets(section string) module.Secrets { return h.vault.For(section) }
+
 func (h *Host) Open(ctx context.Context, m module.Definition, config []byte) error {
-	p, err := m.Open(ctx, module.Deps{DB: h.DB, API: h.Server.Group(m.Name), Config: config, Offers: h.Offers, Secrets: h.vault.For(m.Name),
+	p, err := m.Open(ctx, module.Deps{DB: h.DB, API: h.Server.Group(m.Name), Config: config, Offers: h.Offers, Secrets: h.vault.For(m.Name), Networks: h.Networks,
 		Migrate: func(ctx context.Context, files fs.FS) error { return postgres.Migrate(ctx, h.DB, m.Name, files) },
 		// A module publishes under its own name and only what it declared.
 		Publish: func(ctx context.Context, tx pgx.Tx, topic, tenant string, data any) error {

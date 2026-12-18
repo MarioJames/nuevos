@@ -48,8 +48,8 @@ const manifestHead = `{"$schema":"https://agent-plugins.org/schemas/1.1.0/plugin
 // never anything with plugins itself.
 func TestAppOfPlugin(t *testing.T) {
 	const model = "http://127.0.0.1:1"
-	do, _ := peopleWith(t, fmt.Appendf(nil, `{"runs":{"models":{"m":{"base_url":%q,"api_key_env":"K"}}},"access":{},
-		"knowledge":{"embedding":{"base_url":%q,"api_key_env":"K","model":"e"}},"plugins":{}}`, model, model))
+	do, _ := peopleWith(t, fmt.Appendf(nil, `{"runs":{"models":{"m":{"base_url":%q,"api_key_secret":"k"}}},"access":{},
+		"knowledge":{"embedding":{"base_url":%q,"api_key_secret":"k","model":"e"}},"plugins":{}}`, model, model))
 	install := func(app string, head ...string) (int, string) {
 		body, kind := upload(t, map[string]string{"plugin.json": manifestHead + `"name":"crm","extensions":{"io.github.mariojames.nuevos":{"app":` + app + `}}}`})
 		return do("ann", "POST", "/v1/plugins/imports/file", body, append([]string{"Content-Type", kind}, head...)...)
@@ -155,7 +155,6 @@ func docs(t *testing.T, calls *atomic.Int32) string {
 // The services and skills of the company's plugins reach the workspaces that the
 // configuration names, with the rights of the person who asks.
 func TestCompanyPlugin(t *testing.T) {
-	t.Setenv("NUEVOS_ALLOW_NETWORKS", "127.0.0.0/8")
 	var calls atomic.Int32
 	address, dir := docs(t, &calls), t.TempDir()
 	for name, text := range map[string]string{
@@ -196,7 +195,7 @@ func TestCompanyPlugin(t *testing.T) {
 		fmt.Fprintf(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":%q,"arguments":"%s"}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n", tool, arguments)
 	}))
 	defer model.Close()
-	do, database := peopleWith(t, fmt.Appendf(nil, `{"runs":{"models":{"m":{"base_url":%q,"api_key_env":"K"}}},"access":{},
+	do, database := peopleWith(t, fmt.Appendf(nil, `{"platform":{"allow_networks":["127.0.0.0/8"]},"runs":{"models":{"m":{"base_url":%q,"api_key_secret":"k"}}},"access":{},
 		"plugins":{"dir":%q,"allow":{"docs":["t"]}}}`, model.URL, dir))
 	url = database
 
