@@ -232,11 +232,13 @@ func (t *Toolset) runFiles(ctx context.Context, s module.Scope) ([]want, error) 
 	return out, nil
 }
 
-// pluginFiles lists the files of the plugins that this workspace uses.
+// pluginFiles lists the files of the plugins that this run may use. A run
+// without plugins gets none.
 func (t *Toolset) pluginFiles(ctx context.Context, s module.Scope) ([]want, error) {
 	var out []want
-	if plugins, ok := t.plugins(); ok {
-		all, err := plugins.PluginFiles(ctx, s.Tenant)
+	grant, given := s.Grants[module.PluginsToolset]
+	if plugins, ok := t.plugins(); ok && given {
+		all, err := plugins.PluginFiles(ctx, s.Tenant, grant)
 		if err != nil {
 			return nil, fmt.Errorf("listing the files of the plugins: %w", err)
 		}

@@ -48,7 +48,7 @@ func testScope(t *testing.T, subject string) module.Scope {
 	if _, err := cryptorand.Read(b); err != nil {
 		t.Fatal(err)
 	}
-	return module.Scope{Tenant: "test-tenant", Subject: subject, RunID: "test-" + hex.EncodeToString(b)}
+	return module.Scope{Tenant: "test-tenant", Subject: subject, RunID: "test-" + hex.EncodeToString(b), Grants: map[string]json.RawMessage{module.PluginsToolset: json.RawMessage(`{}`)}}
 }
 
 func call(t *testing.T, ts *Toolset, ctx context.Context, s module.Scope, name string, args any) string {
@@ -311,7 +311,7 @@ func (f *fakeFiles) stored(id string) []byte {
 
 type fakePlugins map[string][]byte
 
-func (s fakePlugins) PluginFiles(context.Context, string) (map[string][]byte, error) {
+func (s fakePlugins) PluginFiles(context.Context, string, json.RawMessage) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	for k, v := range s {
 		out[k] = v
@@ -321,4 +321,17 @@ func (s fakePlugins) PluginFiles(context.Context, string) (map[string][]byte, er
 
 func (fakePlugins) PluginAgents(context.Context, string) ([]module.PluginAgent, error) {
 	return nil, nil
+}
+
+func TestPluginFilesOnlyForRunsWithPlugins(t *testing.T) {
+	offers := &module.Offers{}
+	offers.Add(fakePlugins{"a/x.txt": []byte("x")})
+	ts := &Toolset{Offers: offers}
+	if got, err := ts.pluginFiles(context.Background(), module.Scope{Tenant: "t"}); err != nil || len(got) != 0 {
+		t.Fatalf("a run without plugins got plugin files: %v %v", got, err)
+	}
+	with := module.Scope{Tenant: "t", Grants: map[string]json.RawMessage{module.PluginsToolset: json.RawMessage(`{}`)}}
+	if got, err := ts.pluginFiles(context.Background(), with); err != nil || len(got) != 1 || got[0].dest != module.PluginRoot+"/a/x.txt" {
+		t.Fatalf("a run with plugins: %v %v", got, err)
+	}
 }

@@ -148,6 +148,7 @@ func build(ctx context.Context, databaseURL, apiKey string, file []byte, work bo
 	}
 	var platform struct {
 		AllowNetworks []string `json:"allow_networks"`
+		URL           string   `json:"url"` // the address under which people reach this deployment
 	}
 	if raw := sections[settings.Platform]; raw != nil {
 		if err := config.Read(raw, &platform); err != nil {
@@ -158,11 +159,16 @@ func build(ctx context.Context, databaseURL, apiKey string, file []byte, work bo
 	if err != nil {
 		return nil, nil, fmt.Errorf("platform: %w", err)
 	}
+	if platform.URL != "" {
+		if err := config.HTTPURL(platform.URL); err != nil {
+			return nil, nil, fmt.Errorf("platform: url: %w", err)
+		}
+	}
 	h, err := host.New(ctx, databaseURL, server.Backend(apiKey))
 	if err != nil {
 		return nil, nil, err
 	}
-	h.Networks = networks
+	h.Networks, h.URL = networks, strings.TrimSuffix(platform.URL, "/")
 	for _, m := range on {
 		if err := h.Open(ctx, m, sections[m.Name]); err != nil {
 			h.Close()

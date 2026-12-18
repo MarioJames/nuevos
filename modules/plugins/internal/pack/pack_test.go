@@ -879,37 +879,36 @@ func appPlugin(t *testing.T, app string) Plugin {
 	return one(t, "", claudeFiles(manifest, nil)).Plugin
 }
 
+func hasSkippedName(p Plugin, what, name, why string) bool {
+	for _, s := range p.Skipped {
+		if s.What == what && s.Name == name && s.Why == why {
+			return true
+		}
+	}
+	return false
+}
+
 func TestApp(t *testing.T) {
 	t.Run("a valid app", func(t *testing.T) {
-		p := appPlugin(t, `{"app":{"url":"https://app.example.com/","icon":"AppWindow","area":"settings","permissions":{"knowledge:read":"own"}}}`)
-		if p.App == nil || p.App.Area != "settings" || p.App.Icon != "AppWindow" ||
-			p.App.Permissions["knowledge:read"] != server.Own {
+		p := appPlugin(t, `{"app":{"url":"https://app.example.com/","icon":"AppWindow","area":"settings"}}`)
+		if p.App == nil || p.App.Area != "settings" || p.App.Icon != "AppWindow" {
 			t.Fatalf("app %+v skipped %+v", p.App, p.Skipped)
 		}
 	})
 	t.Run("defaults", func(t *testing.T) {
 		p := appPlugin(t, `{"app":{"url":"https://app.example.com/"}}`)
-		if p.App == nil || p.App.Area != "app" || p.App.Permissions == nil || len(p.App.Permissions) != 0 {
+		if p.App == nil || p.App.Area != "app" {
 			t.Fatalf("app %+v", p.App)
 		}
 	})
 	for name, app := range map[string]string{
-		"http public":         `{"app":{"url":"http://app.example.com/"}}`,
-		"userinfo":            `{"app":{"url":"https://user@example.com/"}}`,
-		"fragment":            `{"app":{"url":"https://app.example.com/#x"}}`,
-		"bad icon":            `{"app":{"url":"https://app.example.com/","icon":"appWindow"}}`,
-		"bad area":            `{"app":{"url":"https://app.example.com/","area":"elsewhere"}}`,
-		"wildcard":            `{"app":{"url":"https://app.example.com/","permissions":{"*:read":"all"}}}`,
-		"manage":              `{"app":{"url":"https://app.example.com/","permissions":{"knowledge:manage":"all"}}}`,
-		"other verb":          `{"app":{"url":"https://app.example.com/","permissions":{"knowledge:delete":"all"}}}`,
-		"access":              `{"app":{"url":"https://app.example.com/","permissions":{"access:read":"all"}}}`,
-		"plugins":             `{"app":{"url":"https://app.example.com/","permissions":{"plugins:read":"all"}}}`,
-		"system":              `{"app":{"url":"https://app.example.com/","permissions":{"system:read":"all"}}}`,
-		"bad permission name": `{"app":{"url":"https://app.example.com/","permissions":{"9bad:read":"all"}}}`,
-		"range none":          `{"app":{"url":"https://app.example.com/","permissions":{"knowledge:read":"none"}}}`,
-		"range bogus":         `{"app":{"url":"https://app.example.com/","permissions":{"knowledge:read":"plenty"}}}`,
-		"missing url":         `{"app":{}}`,
-		"app not an object":   `{"app":"yes"}`,
+		"http public":       `{"app":{"url":"http://app.example.com/"}}`,
+		"userinfo":          `{"app":{"url":"https://user@example.com/"}}`,
+		"fragment":          `{"app":{"url":"https://app.example.com/#x"}}`,
+		"bad icon":          `{"app":{"url":"https://app.example.com/","icon":"appWindow"}}`,
+		"bad area":          `{"app":{"url":"https://app.example.com/","area":"elsewhere"}}`,
+		"missing url":       `{"app":{}}`,
+		"app not an object": `{"app":"yes"}`,
 	} {
 		t.Run("invalid: "+name, func(t *testing.T) {
 			p := appPlugin(t, app)
@@ -926,6 +925,113 @@ func TestApp(t *testing.T) {
 			t.Fatalf("plugin %+v", f.Plugin)
 		}
 	})
+}
+
+func TestPluginPermissions(t *testing.T) {
+	t.Run("valid permissions with and without an app", func(t *testing.T) {
+		p := appPlugin(t, `{"permissions":{"knowledge:read":"own","knowledge:write":"all"},"app":{"url":"https://app.example.com/"}}`)
+		if p.Permissions["knowledge:read"] != server.Own || p.Permissions["knowledge:write"] != server.All ||
+			len(p.Permissions) != 2 || p.App == nil || hasSkipped(p, "permissions", "invalid") {
+			t.Fatalf("plugin %+v skipped %+v", p, p.Skipped)
+		}
+		p = appPlugin(t, `{"permissions":{"knowledge:read":"all"}}`)
+		if p.Permissions["knowledge:read"] != server.All || p.App != nil {
+			t.Fatalf("plugin %+v skipped %+v", p, p.Skipped)
+		}
+		p = appPlugin(t, `{"permissions":{}}`)
+		if len(p.Permissions) != 0 || hasSkipped(p, "permissions", "invalid") {
+			t.Fatalf("empty permissions: plugin %+v skipped %+v", p, p.Skipped)
+		}
+	})
+	for name, perms := range map[string]string{
+		"wildcard":            `"permissions":{"*:read":"all"}`,
+		"manage":              `"permissions":{"knowledge:manage":"all"}`,
+		"other verb":          `"permissions":{"knowledge:delete":"all"}`,
+		"access":              `"permissions":{"access:read":"all"}`,
+		"plugins":             `"permissions":{"plugins:read":"all"}`,
+		"system":              `"permissions":{"system:read":"all"}`,
+		"bad permission name": `"permissions":{"9bad:read":"all"}`,
+		"range none":          `"permissions":{"knowledge:read":"none"}`,
+		"range bogus":         `"permissions":{"knowledge:read":"plenty"}`,
+		"not an object":       `"permissions":"knowledge:read"`,
+		"a list":              `"permissions":["knowledge:read"]`,
+		"value not a string":  `"permissions":{"knowledge:read":1}`,
+	} {
+		t.Run("invalid: "+name, func(t *testing.T) {
+			p := appPlugin(t, `{`+perms+`,"app":{"url":"https://app.example.com/"}}`)
+			if len(p.Permissions) != 0 || p.App == nil ||
+				!hasSkippedName(p, "permissions", "permissions", "invalid") {
+				t.Fatalf("plugin %+v skipped %+v", p, p.Skipped)
+			}
+		})
+	}
+	t.Run("app.permissions is not read and the page stays", func(t *testing.T) {
+		p := appPlugin(t, `{"app":{"url":"https://app.example.com/","permissions":{"knowledge:read":"own"}}}`)
+		if p.App == nil || len(p.Permissions) != 0 ||
+			!hasSkippedName(p, "permissions", "app.permissions", "invalid") {
+			t.Fatalf("plugin %+v skipped %+v", p, p.Skipped)
+		}
+		p = appPlugin(t, `{"permissions":{"knowledge:write":"all"},"app":{"url":"https://app.example.com/","permissions":{"knowledge:read":"own"}}}`)
+		if p.App == nil || len(p.Permissions) != 1 || p.Permissions["knowledge:write"] != server.All ||
+			!hasSkippedName(p, "permissions", "app.permissions", "invalid") ||
+			hasSkippedName(p, "permissions", "permissions", "invalid") {
+			t.Fatalf("plugin %+v skipped %+v", p, p.Skipped)
+		}
+	})
+	t.Run("in an agent-plugins manifest", func(t *testing.T) {
+		f := one(t, "", Files{
+			"plugin.json": apPlugin("1.1.0", `,"extensions":{"io.github.mariojames.nuevos":{"permissions":{"knowledge:read":"all"}}}`),
+		})
+		if f.Permissions["knowledge:read"] != server.All {
+			t.Fatalf("plugin %+v skipped %+v", f.Plugin, f.Skipped)
+		}
+	})
+	t.Run("in a codex manifest", func(t *testing.T) {
+		f := one(t, "", Files{
+			".codex-plugin/plugin.json": []byte(`{"name":"p","extensions":{"io.github.mariojames.nuevos":{"permissions":{"knowledge:write":"own"}}}}`),
+		})
+		if f.Permissions["knowledge:write"] != server.Own {
+			t.Fatalf("plugin %+v skipped %+v", f.Plugin, f.Skipped)
+		}
+	})
+}
+
+func TestServerToken(t *testing.T) {
+	ext := `"extensions":{"io.github.mariojames.nuevos":{"token":true}}`
+	f := one(t, "", Files{
+		"plugin.json": apPlugin("1.1.0", ""),
+		"mcp.json":    []byte(`{"$schema":"https://agent-plugins.org/schemas/1.1.0/mcp.schema.json","mcpServers":{"r":{"type":"streamable-http","url":"https://example.com/mcp",` + ext + `}}}`),
+	})
+	if len(f.Servers) != 1 || !f.Servers[0].Token {
+		t.Fatalf("servers %+v skipped %+v", f.Servers, f.Skipped)
+	}
+	// The server lists of the other formats carry it too.
+	p := one(t, "", claudeFiles(`{"name":"p"}`, Files{
+		".mcp.json": []byte(`{"s":{"type":"http","url":"https://example.com/mcp",` + ext + `}}`),
+	})).Plugin
+	if len(p.Servers) != 1 || !p.Servers[0].Token {
+		t.Fatalf("servers %+v skipped %+v", p.Servers, p.Skipped)
+	}
+	// Without it, and with token false, the server does not ask for a token.
+	for _, body := range []string{
+		`{"s":{"type":"http","url":"https://example.com/mcp"}}`,
+		`{"s":{"type":"http","url":"https://example.com/mcp","extensions":{"io.github.mariojames.nuevos":{"token":false}}}}`,
+		`{"s":{"type":"http","url":"https://example.com/mcp","extensions":{"com.example":{"token":true}}}}`,
+	} {
+		p := one(t, "", claudeFiles(`{"name":"p"}`, Files{".mcp.json": []byte(body)})).Plugin
+		if len(p.Servers) != 1 || p.Servers[0].Token {
+			t.Fatalf("body %s servers %+v skipped %+v", body, p.Servers, p.Skipped)
+		}
+	}
+	// A token that is not a boolean makes the server invalid.
+	for _, token := range []string{`"yes"`, `1`, `null`, `[]`} {
+		p := one(t, "", claudeFiles(`{"name":"p"}`, Files{
+			".mcp.json": []byte(`{"s":{"type":"http","url":"https://example.com/mcp","extensions":{"io.github.mariojames.nuevos":{"token":` + token + `}}}}`),
+		})).Plugin
+		if len(p.Servers) != 0 || !hasSkippedName(p, "server", "s", "invalid") {
+			t.Fatalf("token %s servers %+v skipped %+v", token, p.Servers, p.Skipped)
+		}
+	}
 }
 
 func TestHooksAndOther(t *testing.T) {

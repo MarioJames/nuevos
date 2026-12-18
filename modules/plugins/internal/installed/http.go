@@ -28,10 +28,10 @@ type change struct {
 	}
 }
 
-type allowApp struct {
+type allowPermissions struct {
 	Name string `path:"name"`
 	Body struct {
-		Permissions server.Grants `json:"permissions" doc:"exactly what the app asks for, as the person saw it"`
+		Permissions server.Grants `json:"permissions" doc:"exactly what the plugin asks for, as the person saw it"`
 	}
 }
 
@@ -69,8 +69,8 @@ func (s *Service) Routes(api *server.Group) {
 	server.Handle(api, "DELETE /items/{name}", "manage", func(ctx context.Context, me *server.Caller, in *one) (server.None, error) {
 		return server.None{}, s.remove(ctx, me, in.Name)
 	}, server.Status(204))
-	server.Handle(api, "PUT /items/{name}/app", "manage", func(ctx context.Context, me *server.Caller, in *allowApp) (App, error) {
-		return s.allowApp(ctx, me, in.Name, in.Body.Permissions)
+	server.Handle(api, "PUT /items/{name}/permissions", "manage", func(ctx context.Context, me *server.Caller, in *allowPermissions) (Detail, error) {
+		return s.allowPermissions(ctx, me, in.Name, in.Body.Permissions)
 	})
 	server.Handle(api, "POST /imports/file", "manage", func(ctx context.Context, me *server.Caller, in *fromFile) (Imported, error) {
 		return s.importFile(ctx, me, in)

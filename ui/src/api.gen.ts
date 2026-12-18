@@ -404,7 +404,7 @@ export interface paths {
         patch: operations["plugins-patch-items-name"];
         trace?: never;
     };
-    "/v1/plugins/items/{name}/app": {
+    "/v1/plugins/items/{name}/permissions": {
         parameters: {
             query?: never;
             header?: never;
@@ -412,7 +412,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put: operations["plugins-put-items-name-app"];
+        put: operations["plugins-put-items-name-permissions"];
         post?: never;
         delete?: never;
         options?: never;
@@ -430,6 +430,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["plugins-post-logins"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/plugins/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["plugins-post-tokens"];
         delete?: never;
         options?: never;
         head?: never;
@@ -576,8 +592,8 @@ export interface components {
             questions: string[] | null;
             toolsets: string[] | null;
         };
-        AllowAppBody: {
-            /** @description exactly what the app asks for, as the person saw it */
+        AllowPermissionsBody: {
+            /** @description exactly what the plugin asks for, as the person saw it */
             permissions: {
                 [key: string]: string;
             };
@@ -699,7 +715,7 @@ export interface components {
             title: string;
         };
         InstalledDetail: {
-            app_allowed: boolean;
+            agreed: boolean;
             contents: components["schemas"]["PackPlugin"];
             files: string[];
             plugin: components["schemas"]["InstalledPlugin"];
@@ -815,6 +831,9 @@ export interface components {
             /** @description one fact or preference, 1 to 500 characters after trimming */
             text: string;
         };
+        MintInputBody: {
+            plugin: string;
+        };
         NoticesItem: {
             /** Format: date-time */
             created_at: string;
@@ -842,9 +861,6 @@ export interface components {
             /** @enum {string} */
             area: "app" | "settings";
             icon: string;
-            permissions: {
-                [key: string]: string;
-            };
             url: string;
         };
         PackPlugin: {
@@ -856,6 +872,9 @@ export interface components {
             format: "agent-plugins" | "claude" | "codex" | "skills";
             homepage: string;
             name: string;
+            permissions?: {
+                [key: string]: string;
+            };
             servers: components["schemas"]["PackServer"][];
             skills: components["schemas"]["PackSkill"][];
             skipped: components["schemas"]["PackSkipped"][];
@@ -869,6 +888,7 @@ export interface components {
             };
             name: string;
             sse: boolean;
+            token?: boolean;
             url: string;
             values: string[];
         };
@@ -880,7 +900,7 @@ export interface components {
         PackSkipped: {
             name: string;
             /** @enum {string} */
-            what: "skill" | "server" | "agent" | "app" | "hooks" | "other";
+            what: "skill" | "server" | "agent" | "app" | "permissions" | "hooks" | "other";
             /** @enum {string} */
             why: "local" | "invalid" | "unsupported";
         };
@@ -928,6 +948,11 @@ export interface components {
             name: string;
             request: unknown;
             timezone: string;
+        };
+        TokenMintOutput: {
+            /** Format: date-time */
+            expires_at: string;
+            token: string;
         };
         UsageAgent: {
             agent: string;
@@ -2243,7 +2268,7 @@ export interface operations {
             };
         };
     };
-    "plugins-put-items-name-app": {
+    "plugins-put-items-name-permissions": {
         parameters: {
             query?: never;
             header?: never;
@@ -2254,7 +2279,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AllowAppBody"];
+                "application/json": components["schemas"]["AllowPermissionsBody"];
             };
         };
         responses: {
@@ -2264,7 +2289,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InstalledApp"];
+                    "application/json": components["schemas"]["InstalledDetail"];
                 };
             };
             /** @description Error */
@@ -2298,6 +2323,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConnectConnection"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "plugins-post-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MintInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenMintOutput"];
                 };
             };
             /** @description Error */

@@ -79,6 +79,7 @@ type Server struct {
 	Access Access
 	SignIn SignIn
 	Apps   Apps
+	Tokens Tokens
 }
 
 type callerKey struct{}
@@ -155,6 +156,9 @@ func Log(who *Rights, method, path string, more ...any) {
 // Who finds out who calls and what they may do at this moment.
 func (s *Server) Who(r *http.Request) (*Rights, error) {
 	all := s.auth
+	if s.Tokens != nil { // first: the service key refuses every other Authorization
+		all = append([]Authenticator{s.Tokens.PluginToken}, all...)
+	}
 	if s.SignIn != nil {
 		all = append(slices.Clip(all), s.SignIn.Identify)
 	}

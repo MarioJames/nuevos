@@ -43,6 +43,9 @@ type Deps struct {
 	Offers  *Offers
 	// Networks may be reached although they are not public (platform.allow_networks).
 	Networks []netip.Prefix
+	// URL is the address under which people reach this deployment (platform.url),
+	// without a slash at the end. Empty when it is not set.
+	URL string
 }
 
 // Secrets keeps keys and passwords encrypted, apart from the tables of the
@@ -189,9 +192,29 @@ type Files interface {
 type Plugins interface {
 	// PluginFiles returns the files of the plugins by path, "<plugin>/<file>", so
 	// that a sandbox can run the scripts in them. They belong below PluginRoot.
-	PluginFiles(ctx context.Context, tenant string) (map[string][]byte, error)
+	// grant is Scope.Grants[PluginsToolset] of the run: only the plugins that the
+	// run may use are returned.
+	PluginFiles(ctx context.Context, tenant string, grant json.RawMessage) (map[string][]byte, error)
 	// PluginAgents returns the agents that the plugins bring, ready to use.
 	PluginAgents(ctx context.Context, tenant string) ([]PluginAgent, error)
+}
+
+// PluginsToolset is the name under which a run is given its plugins. A run
+// without it uses no plugin.
+const PluginsToolset = "plugins"
+
+// Person is somebody as the sign-in service of the company describes them.
+type Person struct {
+	Name       string
+	Email      string
+	Issuer     string // of the sign-in service
+	ExternalID string // the person's ID there
+}
+
+// People knows who signs in. The module access offers it.
+type People interface {
+	// Person returns the zero value for somebody who never signed in.
+	Person(ctx context.Context, subject string) (Person, error)
 }
 
 // PluginRoot is where a sandbox keeps the files of plugins: PluginRoot/<plugin>/…
@@ -229,6 +252,9 @@ type Scope struct {
 	RunID   string
 	CallID  string // stays the same when a call is repeated, so it identifies the work
 	Grant   json.RawMessage
+	// Grants is what the run was given for every toolset it has, by the name of
+	// the toolset. A toolset reads here what another one may use for this run.
+	Grants map[string]json.RawMessage
 }
 
 // Toolset runs the tools of a module. Names arrive without the module prefix.

@@ -27,7 +27,7 @@ const (
 // out, so the model does not try them.
 func (e *Engine) ServerTools(ctx context.Context, who *server.Rights, grants map[string]json.RawMessage) (out []ServerTool, brief string, err error) {
 	for _, set := range slices.Sorted(maps.Keys(grants)) {
-		scope := module.Scope{Tenant: who.Tenant, Subject: who.Subject, Grant: grants[set]}
+		scope := module.Scope{Tenant: who.Tenant, Subject: who.Subject, Grant: grants[set], Grants: grants}
 		tools, err := e.Toolsets[set].Tools(ctx, scope)
 		if err != nil {
 			return nil, "", err
@@ -139,7 +139,7 @@ func (e *Engine) runTool(ctx context.Context, s *session, c llm.ToolCall) (resul
 			if t.Changes {
 				slog.Info("tool", "tenant", s.tenant, "subject", s.cfg.By.Subject, "run", s.id, "name", c.Name)
 			}
-			out, err = e.Toolsets[set].Call(ctx, module.Scope{Tenant: s.tenant, Subject: s.cfg.By.Subject, Owner: owner, RunID: s.id, CallID: c.ID, Grant: s.cfg.Grants[set]}, strings.TrimPrefix(c.Name, set+"__"), c.Arguments)
+			out, err = e.Toolsets[set].Call(ctx, module.Scope{Tenant: s.tenant, Subject: s.cfg.By.Subject, Owner: owner, RunID: s.id, CallID: c.ID, Grant: s.cfg.Grants[set], Grants: s.cfg.Grants}, strings.TrimPrefix(c.Name, set+"__"), c.Arguments)
 		}
 	}
 	if errors.Is(err, module.ErrLater) {

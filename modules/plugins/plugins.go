@@ -9,6 +9,7 @@ import (
 	"github.com/MarioJames/nuevos/modules/plugins/internal/connect"
 	"github.com/MarioJames/nuevos/modules/plugins/internal/installed"
 	"github.com/MarioJames/nuevos/modules/plugins/internal/store"
+	"github.com/MarioJames/nuevos/modules/plugins/internal/token"
 	"github.com/MarioJames/nuevos/platform/config"
 )
 
@@ -27,11 +28,14 @@ func Open(ctx context.Context, d module.Deps) (module.Parts, error) {
 	if err := own.Company(cfg.Dir, cfg.Allow); err != nil {
 		return module.Parts{}, err
 	}
-	remote := &connect.Service{DB: d.DB, Secrets: d.Secrets, Allow: d.Networks, Plugins: own.Plugins}
+	tokens := &token.Service{DB: d.DB, Secrets: d.Secrets, Offers: d.Offers, URL: d.URL, Plugins: own}
+	remote := &connect.Service{DB: d.DB, Secrets: d.Secrets, Allow: d.Networks, Plugins: own.Plugins, Tokens: tokens}
 	own.Forget = remote.Forget
 	own.Routes(d.API)
 	remote.Routes(d.API)
+	tokens.Routes(d.API)
 	d.Offers.Add(own)
+	d.Offers.Add(tokens)
 	return module.Parts{Tools: toolset{own, remote}, Close: remote.Close}, nil
 }
 

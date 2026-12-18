@@ -62,7 +62,7 @@ type fakePlugins struct {
 	err    error
 }
 
-func (f fakePlugins) PluginFiles(context.Context, string) (map[string][]byte, error) {
+func (f fakePlugins) PluginFiles(context.Context, string, json.RawMessage) (map[string][]byte, error) {
 	return map[string][]byte{}, f.err
 }
 

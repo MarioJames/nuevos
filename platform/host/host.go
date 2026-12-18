@@ -35,8 +35,10 @@ type Host struct {
 	Offers *module.Offers
 	// Networks may be reached although they are not public; set it before Open.
 	Networks []netip.Prefix
-	vault    *secrets.Vault
-	close    []func()
+	// URL is the address under which people reach this deployment; set it before Open.
+	URL   string
+	vault *secrets.Vault
+	close []func()
 }
 
 func New(ctx context.Context, databaseURL string, auth ...server.Authenticator) (*Host, error) {
@@ -60,7 +62,7 @@ func New(ctx context.Context, databaseURL string, auth ...server.Authenticator) 
 func (h *Host) Secrets(section string) module.Secrets { return h.vault.For(section) }
 
 func (h *Host) Open(ctx context.Context, m module.Definition, config []byte) error {
-	p, err := m.Open(ctx, module.Deps{DB: h.DB, API: h.Server.Group(m.Name), Config: config, Offers: h.Offers, Secrets: h.vault.For(m.Name), Networks: h.Networks,
+	p, err := m.Open(ctx, module.Deps{DB: h.DB, API: h.Server.Group(m.Name), Config: config, Offers: h.Offers, Secrets: h.vault.For(m.Name), Networks: h.Networks, URL: h.URL,
 		Migrate: func(ctx context.Context, files fs.FS) error { return postgres.Migrate(ctx, h.DB, m.Name, files) },
 		// A module publishes under its own name and only what it declared.
 		Publish: func(ctx context.Context, tx pgx.Tx, topic, tenant string, data any) error {
@@ -102,6 +104,7 @@ func (h *Host) Start(ctx context.Context, work bool) (http.Handler, error) {
 	h.Server.Access, _ = module.Find[server.Access](h.Offers)
 	h.Server.SignIn, _ = module.Find[server.SignIn](h.Offers)
 	h.Server.Apps, _ = module.Find[server.Apps](h.Offers)
+	h.Server.Tokens, _ = module.Find[server.Tokens](h.Offers)
 	h.Server.Me(h.Names)
 	return h.Server.Handler(), nil
 }

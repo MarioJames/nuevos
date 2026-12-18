@@ -18,11 +18,21 @@ const STATUS_TEXT: Record<Status, 'status.new' | 'status.values' | 'status.login
   new: 'status.new',
   values: 'status.values',
 };
-const WHAT_TEXT: Record<string, 'skipped.what.skill' | 'skipped.what.server' | 'skipped.what.agent' | 'skipped.what.app' | 'skipped.what.hooks' | 'skipped.what.other'> = {
+const WHAT_TEXT: Record<
+  string,
+  | 'skipped.what.skill'
+  | 'skipped.what.server'
+  | 'skipped.what.agent'
+  | 'skipped.what.app'
+  | 'skipped.what.permissions'
+  | 'skipped.what.hooks'
+  | 'skipped.what.other'
+> = {
   agent: 'skipped.what.agent',
   app: 'skipped.what.app',
   hooks: 'skipped.what.hooks',
   other: 'skipped.what.other',
+  permissions: 'skipped.what.permissions',
   server: 'skipped.what.server',
   skill: 'skipped.what.skill',
 };
@@ -53,7 +63,17 @@ function Section({ children, id, title }: { children: ReactNode; id?: string; ti
   );
 }
 
-/** What an app may do, in words. */
+function AgreeButton({ canManage, label, loading, onClick }: { canManage: boolean; label: string; loading: boolean; onClick: () => void }) {
+  return (
+    <Flexbox align="start">
+      <Button disabled={!canManage} loading={loading} onClick={onClick} type="primary">
+        {label}
+      </Button>
+    </Flexbox>
+  );
+}
+
+/** What a plugin may do, in words. */
 function Permissions({ of }: { of: Record<string, string> }) {
   const t = useT('plugins');
   const all = Object.entries(of ?? {});
@@ -110,7 +130,7 @@ function ServiceRow({
   conn?: Connection;
   onDone: () => void;
   plugin: string;
-  server: { name: string; url: string };
+  server: { name: string; token?: boolean; url: string };
 }) {
   const t = useT('plugins');
   const [openTools, setOpenTools] = useState(false);
@@ -158,6 +178,7 @@ function ServiceRow({
           <Text type="secondary">
             {status ? t(STATUS_TEXT[status]) : checking ? t('status.checking') : t('status.new')}
           </Text>
+          {server.token && <Text type="secondary">{t('service.token')}</Text>}
         </Flexbox>
         <Flexbox align="center" gap={8} horizontal style={{ flex: 'none' }}>
           {status === 'login' && (
@@ -336,12 +357,13 @@ export default function Plugin() {
     await call(api.POST('/v1/plugins/imports/address', { body: { names: [name], url: plugin.source } }));
     await reloadAll();
   };
-  const allowApp = async () => {
-    if (!contents.app) return;
+  const allowPermissions = async () => {
     setAllowing(true);
     try {
-      await call(api.PUT('/v1/plugins/items/{name}/app', { body: { permissions: contents.app.permissions }, params: { path: { name } } }));
-      toast.success(t('app.enabled'));
+      await call(
+        api.PUT('/v1/plugins/items/{name}/permissions', { body: { permissions: contents.permissions ?? {} }, params: { path: { name } } }),
+      );
+      toast.success(t('permissions.enabled'));
       refreshMenu();
       void detail.mutate();
     } catch (e) {
@@ -350,6 +372,7 @@ export default function Plugin() {
       setAllowing(false);
     }
   };
+  const asksPermissions = Boolean(contents.permissions && Object.keys(contents.permissions).length);
   const appAddress = contents.app ? address({ area: contents.app.area, plugin: name }) : '';
 
   return (
@@ -444,6 +467,25 @@ export default function Plugin() {
         </Section>
       )}
 
+      {asksPermissions && (
+        <Section title={t('permissions.title')}>
+          <Flexbox gap={12}>
+            <Text type="secondary">{t('permissions.hint')}</Text>
+            <Flexbox gap={4}>
+              <Text>{t('app.can')}</Text>
+              <Permissions of={contents.permissions ?? {}} />
+            </Flexbox>
+            {plugin.company ? (
+              <Text type="secondary">{t('permissions.company')}</Text>
+            ) : data.agreed ? (
+              <Text type="secondary">{t('permissions.agreed')}</Text>
+            ) : (
+              <AgreeButton canManage={canManage} label={t('permissions.allow')} loading={allowing} onClick={() => void allowPermissions()} />
+            )}
+          </Flexbox>
+        </Section>
+      )}
+
       {contents.app && (
         <Section title={t('app.title')}>
           <Flexbox gap={12}>
@@ -451,20 +493,13 @@ export default function Plugin() {
               <Text type="secondary">{t('app.host')}</Text>
               <Text>{hostOf(contents.app.url)}</Text>
             </Flexbox>
-            <Flexbox gap={4}>
-              <Text>{t('app.can')}</Text>
-              <Permissions of={contents.app.permissions} />
-            </Flexbox>
-            {data.app_allowed ? (
+            {data.agreed && plugin.enabled && (
               <Flexbox align="start">
                 <Button onClick={() => navigate(appAddress)}>{t('app.open')}</Button>
               </Flexbox>
-            ) : (
-              <Flexbox align="start">
-                <Button disabled={!canManage} loading={allowing} onClick={() => void allowApp()} type="primary">
-                  {t('app.allow')}
-                </Button>
-              </Flexbox>
+            )}
+            {!data.agreed && !asksPermissions && (
+              <AgreeButton canManage={canManage} label={t('app.allow')} loading={allowing} onClick={() => void allowPermissions()} />
             )}
           </Flexbox>
         </Section>

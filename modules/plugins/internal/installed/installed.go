@@ -40,9 +40,10 @@ type Plugin struct {
 type Detail struct {
 	Plugin   Plugin      `json:"plugin"`
 	Contents pack.Plugin `json:"contents"`
-	// AppAllowed: a person has agreed to what the app may do. Until then it is off.
-	AppAllowed bool     `json:"app_allowed"`
-	Files      []string `json:"files" nullable:"false"`
+	// Agreed: somebody has agreed to the permissions the plugin asks for.
+	// For a plugin of the company that is the operator, by providing it.
+	Agreed bool     `json:"agreed"`
+	Files  []string `json:"files" nullable:"false"`
 }
 
 // Imported is the answer to an import. An archive with several plugins installs
@@ -98,7 +99,7 @@ func (s *Service) Plugins(ctx context.Context, tenant string) ([]pack.Installed,
 }
 
 // PluginFiles and PluginAgents implement module.Plugins.
-func (s *Service) PluginFiles(ctx context.Context, tenant string) (map[string][]byte, error) {
+func (s *Service) PluginFiles(ctx context.Context, tenant string, grant json.RawMessage) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	rows, err := s.DB.Query(ctx, `SELECT f.plugin, f.path, f.data FROM plugins.files f
 		JOIN plugins.plugins p ON p.tenant = f.tenant AND p.name = f.plugin
@@ -113,6 +114,9 @@ func (s *Service) PluginFiles(ctx context.Context, tenant string) (map[string][]
 			rows.Close()
 			return nil, err
 		}
+		if !pack.Granted(grant, plugin) {
+			continue
+		}
 		if data == nil {
 			data = []byte{}
 		}
@@ -124,7 +128,7 @@ func (s *Service) PluginFiles(ctx context.Context, tenant string) (map[string][]
 	}
 	rows.Close()
 	for _, f := range s.company {
-		if !s.companyAllowed(f, tenant) {
+		if !s.companyAllowed(f, tenant) || !pack.Granted(grant, f.Plugin.Name) {
 			continue
 		}
 		for path, data := range f.Files {
@@ -202,7 +206,51 @@ func (s *Service) AppGrants(ctx context.Context, tenant, plugin string) (server.
 	if !allowed || f.Plugin.App == nil {
 		return nil, forbidden
 	}
-	return nonNilGrants(f.Plugin.App.Permissions), nil
+	return nonNilGrants(f.Plugin.Permissions), nil
+}
+
+// Allowed returns what a plugin may do in the workspace now, for the plugin
+// tokens. A page is not needed for it.
+func (s *Service) Allowed(ctx context.Context, tenant, plugin string) (server.Grants, error) {
+	forbidden := server.Fail(403, "forbidden", "this plugin is not installed")
+	p, ok, err := s.dbPlugin(ctx, tenant, plugin)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		if !p.Enabled {
+			return nil, forbidden
+		}
+		if !p.Agreed {
+			return server.Grants{}, nil
+		}
+		var g server.Grants
+		if err := json.Unmarshal([]byte(p.AllowedRaw), &g); err != nil {
+			return nil, err
+		}
+		return nonNilGrants(g), nil
+	}
+	if f, allowed := s.companyAllowedByName(tenant, plugin); allowed {
+		return nonNilGrants(f.Plugin.Permissions), nil
+	}
+	return nil, forbidden
+}
+
+func (s *Service) Page(ctx context.Context, tenant, plugin string) (string, error) {
+	p, ok, err := s.dbPlugin(ctx, tenant, plugin)
+	if err != nil {
+		return "", err
+	}
+	if ok {
+		if !p.Enabled || p.Contents.App == nil {
+			return "", nil
+		}
+		return p.Contents.App.URL, nil
+	}
+	if f, allowed := s.companyAllowedByName(tenant, plugin); allowed && f.Plugin.App != nil {
+		return f.Plugin.App.URL, nil
+	}
+	return "", nil
 }
 
 // Skill is the one tool that skills need. It is absent when there are none.
@@ -237,7 +285,6 @@ func normalize(p pack.Plugin) pack.Plugin {
 	}
 	if p.App != nil {
 		app := *p.App
-		app.Permissions = nonNilGrants(app.Permissions)
 		if app.Area == "" {
 			app.Area = "app"
 		}

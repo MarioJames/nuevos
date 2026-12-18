@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MarioJames/nuevos/modules/plugins/internal/token"
 	"github.com/MarioJames/nuevos/platform/mcp"
 	"github.com/MarioJames/nuevos/platform/public"
 )
@@ -43,7 +44,7 @@ func (s *Service) session(t target, e endpoint) (*live, error) {
 		}
 		s.close(l)
 	}
-	h := &transport{base: public.Transport(s.Allow), origin: u.Scheme + "://" + u.Host, headers: e.headers}
+	h := &transport{base: public.Transport(s.Allow), origin: u.Scheme + "://" + u.Host, headers: e.headers, mint: s.mintFor(t, e)}
 	if !authorization(e.headers) {
 		h.token = func(ctx context.Context, old string) (string, error) { return s.token(ctx, t.who, old) }
 	}
@@ -118,6 +119,27 @@ func authorization(headers map[string]string) bool {
 	return false
 }
 
+// mintFor makes the plugin token for a server that asks for it, nil when it
+// does not. Tokens is read on every request, so that it counts when it is
+// not set.
+func (s *Service) mintFor(t target, e endpoint) func(ctx context.Context, write bool) (string, error) {
+	if !t.server.Token {
+		return nil
+	}
+	audience := token.Origin(e.url)
+	return func(ctx context.Context, write bool) (string, error) {
+		if s.Tokens == nil {
+			return "", nil
+		}
+		got, _, err := s.Tokens.Mint(ctx, t.who.tenant, t.who.subject, t.who.plugin, audience, write)
+		return got, err
+	}
+}
+
+// writeKey marks the context of a tool call that changes something: only
+// then may the plugin token hold the write permissions.
+type writeKey struct{}
+
 // transport adds what belongs to the person, and only for their server.
 type transport struct {
 	base    *http.Transport
@@ -127,6 +149,10 @@ type transport struct {
 	// refused that one. Nil when the plugin brings its own Authorization.
 	token func(ctx context.Context, old string) (string, error)
 
+	// mint makes the plugin token for a server that asks for it. Nil mint:
+	// no token is handed out.
+	mint func(ctx context.Context, write bool) (string, error)
+
 	mu   sync.Mutex
 	last []string // WWW-Authenticate of the last refusal
 }
@@ -135,25 +161,42 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if o := r.URL.Scheme + "://" + r.URL.Host; o != t.origin {
 		return nil, fmt.Errorf("the service wants to use %s, which is not allowed", r.URL.Host)
 	}
+	plugin := ""
+	if t.mint != nil {
+		write, _ := r.Context().Value(writeKey{}).(bool)
+		got, err := t.mint(r.Context(), write)
+		switch {
+		case errors.Is(err, token.ErrOff):
+		case err != nil:
+			return nil, err
+		default:
+			plugin = got
+		}
+	}
 	old := ""
 	for {
-		token := ""
+		bearer := ""
 		if t.token != nil {
 			var err error
-			if token, err = t.token(r.Context(), old); err != nil {
+			if bearer, err = t.token(r.Context(), old); err != nil {
 				return nil, err
 			}
 		}
 		again := old != "" // only once, and only with another token
-		if again && (token == "" || token == old) {
-			token = old
+		if again && (bearer == "" || bearer == old) {
+			bearer = old
 		}
 		c := r.Clone(r.Context())
 		for k, v := range t.headers {
 			c.Header.Set(k, v)
 		}
-		if token != "" {
-			c.Header.Set("Authorization", "Bearer "+token)
+		// The plugin token is ours: a plugin may not set it itself.
+		c.Header.Del(token.Header)
+		if plugin != "" {
+			c.Header.Set(token.Header, plugin)
+		}
+		if bearer != "" {
+			c.Header.Set("Authorization", "Bearer "+bearer)
 		}
 		if again && r.GetBody != nil {
 			body, err := r.GetBody()
@@ -166,9 +209,9 @@ func (t *transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		if err != nil || resp.StatusCode != http.StatusUnauthorized {
 			return resp, err
 		}
-		if !again && token != "" && (r.Body == nil || r.GetBody != nil) {
+		if !again && bearer != "" && (r.Body == nil || r.GetBody != nil) {
 			_ = resp.Body.Close()
-			old = token
+			old = bearer
 			continue
 		}
 		t.mu.Lock()

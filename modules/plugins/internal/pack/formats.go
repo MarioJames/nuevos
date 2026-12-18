@@ -221,6 +221,7 @@ func readAP(files Files, label string) (Plugin, error) {
 	// folder with their name.
 	r.addAgents(r.mdFilesIn(Extension+"/agents", false))
 	r.addApp(m, name)
+	r.addPermissions(m)
 	r.addUnsupported(nil, false)
 	return r.finish(), nil
 }
@@ -421,6 +422,7 @@ func readClaude(files Files, label string) (Plugin, error) {
 		}
 	}
 	r.addApp(m, name)
+	r.addPermissions(m)
 	r.addUnsupported(m, true)
 	return r.finish(), nil
 }
@@ -520,6 +522,7 @@ func readCodex(files Files, label string) (Plugin, error) {
 		r.skip("other", "apps", "unsupported")
 	}
 	r.addApp(m, name)
+	r.addPermissions(m)
 	r.addUnsupported(m, true)
 	return r.finish(), nil
 }

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,7 @@ import (
 	"github.com/MarioJames/nuevos/module"
 	"github.com/MarioJames/nuevos/modules/plugins/internal/pack"
 	"github.com/MarioJames/nuevos/modules/plugins/internal/store"
+	"github.com/MarioJames/nuevos/modules/plugins/internal/token"
 	"github.com/MarioJames/nuevos/platform/host"
 	"github.com/MarioJames/nuevos/platform/testdb"
 	"github.com/MarioJames/nuevos/server"
@@ -121,6 +123,25 @@ func newRemote(t *testing.T) *remote {
 	return r
 }
 
+// newSSERemote is a service on the older SSE transport, with the same tools.
+func newSSERemote(t *testing.T) *remote {
+	t.Helper()
+	r := &remote{srv: sdk.NewServer(&sdk.Implementation{Name: "t", Version: "1"}, nil), codes: map[string]string{}, valid: map[string]bool{}, renewals: map[string]bool{}, lifetime: 3600}
+	r.tool("price", true)
+	r.tool("order", false)
+	sse := sdk.NewSSEHandler(func(*http.Request) *sdk.Server { return r.srv }, &sdk.SSEOptions{DisableLocalhostProtection: true})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, q *http.Request) {
+		r.mu.Lock()
+		r.seen = append(r.seen, q.Header.Clone())
+		r.mu.Unlock()
+		sse.ServeHTTP(w, q)
+	})
+	r.Server = httptest.NewServer(mux)
+	t.Cleanup(func() { r.CloseClientConnections(); r.Server.Close() })
+	return r
+}
+
 func (r *remote) tool(name string, readOnly bool) {
 	r.srv.AddTool(&sdk.Tool{Name: name, Description: "About " + name, InputSchema: map[string]any{"type": "object"}, Annotations: &sdk.ToolAnnotations{ReadOnlyHint: readOnly}},
 		func(_ context.Context, q *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
@@ -131,6 +152,62 @@ func (r *remote) tool(name string, readOnly bool) {
 // guard lets only holders of a token in.
 func (r *remote) guard() {
 	r.accept = func(h http.Header) bool { return r.valid[strings.TrimPrefix(h.Get("Authorization"), "Bearer ")] }
+}
+
+// tokens returns the plugin token header of every request seen so far.
+func (r *remote) tokens() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := []string{}
+	for _, h := range r.seen {
+		out = append(out, h.Get(token.Header))
+	}
+	return out
+}
+
+func (r *remote) lastToken() string {
+	all := r.tokens()
+	if len(all) == 0 {
+		return ""
+	}
+	return all[len(all)-1]
+}
+
+// mintCall is one recorded call of the fake minter.
+type mintCall struct {
+	tenant, subject, plugin, audience string
+	write                             bool
+}
+
+type fakeMinter struct {
+	mu    sync.Mutex
+	err   error
+	calls []mintCall
+}
+
+func (m *fakeMinter) Mint(_ context.Context, tenant, subject, plugin, audience string, write bool) (string, time.Time, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(m.calls, mintCall{tenant, subject, plugin, audience, write})
+	if m.err != nil {
+		return "", time.Time{}, m.err
+	}
+	if write {
+		return "write-token", time.Time{}, nil
+	}
+	return "read-token", time.Time{}, nil
+}
+
+func (m *fakeMinter) setErr(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.err = err
+}
+
+func (m *fakeMinter) recorded() []mintCall {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.calls)
 }
 
 // approve is the person at the authorization server.
@@ -511,6 +588,169 @@ func TestServiceThatDoesNotAnswer(t *testing.T) {
 	begin = time.Now()
 	if f.tools(scope("ann")); time.Since(begin) > patience/2 {
 		t.Fatal("the next conversation waits for it again")
+	}
+}
+
+func TestPluginToken(t *testing.T) {
+	r := newRemote(t)
+	fake := &fakeMinter{}
+	f := setup(t, stock(r.URL+"/mcp", func(p *pack.Installed) { p.Servers[0].Token = true }))
+	f.s.Tokens = fake
+	if got := f.tools(scope("ann")); len(got) != 2 {
+		t.Fatalf("tools: %v", got)
+	}
+	seen := r.tokens()
+	if len(seen) == 0 {
+		t.Fatal("the service saw no request")
+	}
+	for _, got := range seen {
+		if got != "read-token" {
+			t.Fatalf("listing carried %q, want read-token (%v)", got, seen)
+		}
+	}
+	for _, c := range fake.recorded() {
+		if c.tenant != "t" || c.subject != "ann" || c.plugin != "stock" || c.audience != r.URL || c.write {
+			t.Fatalf("minted %+v, want t/ann/stock at %s without write", c, r.URL)
+		}
+	}
+	if out, err := f.s.Call(context.Background(), scope("ann"), "stock__price", `{"item":"x"}`); err != nil || out != `price {"item":"x"}` {
+		t.Fatalf("read call: %q %v", out, err)
+	}
+	if got := r.lastToken(); got != "read-token" {
+		t.Fatalf("read call carried %q", got)
+	}
+	if out, err := f.s.Call(context.Background(), scope("ann"), "stock__order", `{}`); err != nil || out != "order {}" {
+		t.Fatalf("write call: %q %v", out, err)
+	}
+	if got := r.lastToken(); got != "write-token" {
+		t.Fatalf("write call carried %q", got)
+	}
+	if calls := fake.recorded(); len(calls) == 0 || !calls[len(calls)-1].write || calls[len(calls)-1].audience != r.URL {
+		t.Fatalf("minted calls: %+v", calls)
+	}
+}
+
+func TestPluginTokenNotAsked(t *testing.T) {
+	r := newRemote(t)
+	fake := &fakeMinter{}
+	f := setup(t, stock(r.URL+"/mcp", func(p *pack.Installed) {
+		p.Servers[0].Headers = map[string]string{token.Header: "forged"}
+	}))
+	f.s.Tokens = fake
+	if got := f.tools(scope("ann")); len(got) != 2 {
+		t.Fatalf("tools: %v", got)
+	}
+	if _, err := f.s.Call(context.Background(), scope("ann"), "stock__order", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	if calls := fake.recorded(); len(calls) != 0 {
+		t.Fatalf("minted although not asked: %+v", calls)
+	}
+	for _, got := range r.tokens() {
+		if got != "" {
+			t.Fatalf("a token was sent although not asked: %q", got)
+		}
+	}
+}
+
+func TestPluginTokenReplacesPluginHeader(t *testing.T) {
+	r := newRemote(t)
+	fake := &fakeMinter{}
+	f := setup(t, stock(r.URL+"/mcp", func(p *pack.Installed) {
+		p.Servers[0].Token = true
+		p.Servers[0].Headers = map[string]string{token.Header: "forged"}
+	}))
+	f.s.Tokens = fake
+	if got := f.tools(scope("ann")); len(got) != 2 {
+		t.Fatalf("tools: %v", got)
+	}
+	for _, got := range r.tokens() {
+		if got != "read-token" {
+			t.Fatalf("carried %q, want ours instead of the plugin's", got)
+		}
+	}
+}
+
+func TestPluginTokenOffAndMintFailure(t *testing.T) {
+	r := newRemote(t)
+	fake := &fakeMinter{}
+	f := setup(t, stock(r.URL+"/mcp", func(p *pack.Installed) { p.Servers[0].Token = true }))
+	f.s.Tokens = fake
+	if got := f.tools(scope("ann")); len(got) != 2 {
+		t.Fatalf("tools: %v", got)
+	}
+	fake.setErr(fmt.Errorf("off: %w", token.ErrOff))
+	if out, err := f.s.Call(context.Background(), scope("ann"), "stock__price", `{}`); err != nil || out != "price {}" {
+		t.Fatalf("call while off: %q %v", out, err)
+	}
+	if got := r.lastToken(); got != "" {
+		t.Fatalf("carried %q while off", got)
+	}
+	fake.setErr(errors.New("minting broke"))
+	if _, err := f.s.Call(context.Background(), scope("ann"), "stock__price", `{}`); err == nil || !strings.Contains(err.Error(), "minting broke") {
+		t.Fatalf("call with a minting failure: %v", err)
+	}
+}
+
+func TestPluginTokenSSE(t *testing.T) {
+	r := newSSERemote(t)
+	fake := &fakeMinter{}
+	f := setup(t, stock(r.URL+"/mcp", func(p *pack.Installed) {
+		p.Servers[0].Token = true
+		p.Servers[0].SSE = true
+	}))
+	f.s.Tokens = fake
+	if got := f.tools(scope("ann")); len(got) != 2 {
+		t.Fatalf("tools: %v", got)
+	}
+	if out, err := f.s.Call(context.Background(), scope("ann"), "stock__order", `{}`); err != nil || out != "order {}" {
+		t.Fatalf("write call over SSE: %q %v", out, err)
+	}
+	if got := r.lastToken(); got != "write-token" {
+		t.Fatalf("write call over SSE carried %q, recorded %+v", got, fake.recorded())
+	}
+	if calls := fake.recorded(); len(calls) == 0 || !calls[len(calls)-1].write {
+		t.Fatalf("minted calls over SSE: %+v", calls)
+	}
+}
+
+func TestPluginTokenProbe(t *testing.T) {
+	r := newRemote(t)
+	fake := &fakeMinter{}
+	f := setup(t, stock(r.URL+"/mcp", func(p *pack.Installed) { p.Servers[0].Token = true }))
+	f.s.Tokens = fake
+	if code, out := f.do("ann", "POST", "/connections/stock/stock/login", `{"return_to":"`+back+`"}`); code != 200 {
+		t.Fatalf("login: %d %s", code, out)
+	}
+	if got := r.lastToken(); got != "read-token" {
+		t.Fatalf("probe carried %q", got)
+	}
+	if calls := fake.recorded(); len(calls) == 0 || calls[0].write || calls[0].audience != r.URL {
+		t.Fatalf("minted calls: %+v", calls)
+	}
+}
+
+func TestPluginTokenDoesNotLeave(t *testing.T) {
+	var got atomic.Int32
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { got.Add(1) }))
+	t.Cleanup(elsewhere.Close)
+	r := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		http.Redirect(w, q, elsewhere.URL, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(r.Close)
+	fake := &fakeMinter{}
+	f := setup(t, stock(r.URL+"/mcp", func(p *pack.Installed) { p.Servers[0].Token = true }))
+	f.s.Tokens = fake
+	if tools := f.tools(scope("ann")); len(tools) != 0 {
+		t.Fatalf("tools through a redirect elsewhere: %v", tools)
+	}
+	if got.Load() != 0 {
+		t.Fatal("a request reached another host")
+	}
+	for _, c := range fake.recorded() {
+		if c.audience != r.URL {
+			t.Fatalf("minted for %s, want the server %s", c.audience, r.URL)
+		}
 	}
 }
 

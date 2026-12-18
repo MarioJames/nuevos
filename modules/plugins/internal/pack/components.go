@@ -282,6 +282,11 @@ func (r *reader) addServer(name string, raw any, strict bool) {
 			}
 		}
 	}
+	token, tokenOK := serverToken(entry)
+	if !tokenOK {
+		invalid()
+		return
+	}
 	if typ == "stdio" {
 		r.skip("server", name, "local")
 		return
@@ -353,8 +358,27 @@ func (r *reader) addServer(name string, raw any, strict bool) {
 	r.serversSeen[name] = true
 	r.plugin.Servers = append(r.plugin.Servers, Server{
 		Name: name, URL: convertedURL, SSE: typ == "sse",
-		Headers: convertedHeaders, Values: keys,
+		Headers: convertedHeaders, Values: keys, Token: token,
 	})
+}
+
+// serverToken reads "token" of our extension in a server entry. A token
+// that is there but is not a boolean makes the server invalid.
+func serverToken(entry map[string]any) (bool, bool) {
+	ext, ok := entry["extensions"].(map[string]any)
+	if !ok {
+		return false, true
+	}
+	ns, ok := ext[Extension].(map[string]any)
+	if !ok {
+		return false, true
+	}
+	v, present := ns["token"]
+	if !present {
+		return false, true
+	}
+	b, isBool := v.(bool)
+	return b, isBool
 }
 
 func controlRunes(s string) bool {
@@ -578,17 +602,40 @@ func (r *reader) finish() Plugin {
 // --- app ---
 
 var (
-	iconRule            = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,40}$`)
-	permissionNameRule  = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9-]{0,31}$`)
-	permissionUnmarshal = json.Unmarshal
+	iconRule           = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,40}$`)
+	permissionNameRule = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9-]{0,31}$`)
 )
 
-func (r *reader) addApp(manifest map[string]any, pluginName string) {
+// nuevosExtension returns our part of "extensions" in a manifest.
+func nuevosExtension(manifest map[string]any) (map[string]any, bool) {
 	extensions, ok := manifest["extensions"].(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	ns, ok := extensions[Extension].(map[string]any)
+	return ns, ok
+}
+
+func (r *reader) addPermissions(manifest map[string]any) {
+	ns, ok := nuevosExtension(manifest)
 	if !ok {
 		return
 	}
-	ns, ok := extensions[Extension].(map[string]any)
+	raw, present := ns["permissions"]
+	if !present || raw == nil {
+		return
+	}
+	grants := server.Grants{}
+	data, err := json.Marshal(raw)
+	if err != nil || json.Unmarshal(data, &grants) != nil || grants == nil || checkPermissions(grants) {
+		r.skip("permissions", "permissions", "invalid")
+		return
+	}
+	r.plugin.Permissions = grants
+}
+
+func (r *reader) addApp(manifest map[string]any, pluginName string) {
+	ns, ok := nuevosExtension(manifest)
 	if !ok {
 		return
 	}
@@ -633,22 +680,13 @@ func (r *reader) addApp(manifest map[string]any, pluginName string) {
 		invalid()
 		return
 	}
-	grants := server.Grants{}
-	if v, present := appObj["permissions"]; present && v != nil {
-		data, err := json.Marshal(v)
-		if err != nil || json.Unmarshal(data, &grants) != nil {
-			invalid()
-			return
-		}
+	// Permissions belong to the plugin now. An "app.permissions" is not read;
+	// the page is still read as usual.
+	_, hasPermissions := appObj["permissions"]
+	r.plugin.App = &App{URL: urlText, Icon: icon, Area: area}
+	if hasPermissions {
+		r.skip("permissions", "app.permissions", "invalid")
 	}
-	if grants == nil {
-		grants = server.Grants{}
-	}
-	if checkAppPermissions(grants) {
-		invalid()
-		return
-	}
-	r.plugin.App = &App{URL: urlText, Icon: icon, Area: area, Permissions: grants}
 }
 
 func checkAppURL(raw string) string {
@@ -684,7 +722,7 @@ func checkAppURL(raw string) string {
 	}
 }
 
-func checkAppPermissions(g server.Grants) bool {
+func checkPermissions(g server.Grants) bool {
 	keys := make([]string, 0, len(g))
 	for k := range g {
 		keys = append(keys, k)

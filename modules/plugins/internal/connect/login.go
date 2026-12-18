@@ -132,7 +132,7 @@ func (s *Service) begin(ctx context.Context, t target, returnTo string) (Login, 
 		return Login{}, server.Conflict("fill in what the service needs first")
 	}
 	// Without the old sign-in, so that the server says what it wants.
-	probe := &http.Client{Transport: &transport{base: public.Transport(s.Allow), headers: e.headers, origin: origin(e.url)}, Timeout: 15 * time.Second, CheckRedirect: stay}
+	probe := &http.Client{Transport: &transport{base: public.Transport(s.Allow), headers: e.headers, origin: origin(e.url), mint: s.mintFor(t, e)}, Timeout: 15 * time.Second, CheckRedirect: stay}
 	defer probe.CloseIdleConnections()
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, e.url, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 	if err != nil {

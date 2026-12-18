@@ -76,6 +76,14 @@ type SignIn interface {
 	Identify(*http.Request) (*Identity, error)
 }
 
+// Tokens recognises the tokens that nuevos hands to the plugins of a workspace,
+// so that their services can call back for the person they work for. The
+// module plugins implements it. PluginToken returns nil when the request
+// carries no such token, and an error when it carries one that does not count.
+type Tokens interface {
+	PluginToken(*http.Request) (*Identity, error)
+}
+
 // AppHeader names the app that a page sends a request for. The page sets it, not
 // the app: an app runs in a sandbox and cannot send requests of its own.
 const AppHeader = "X-Nuevos-App"

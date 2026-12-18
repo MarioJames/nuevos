@@ -7,6 +7,8 @@
 //   app.navigate('/orders/1')           changes the address, so that it can be shared
 //   app.toast('Saved')                  app.toast('Not saved', 'error')
 //   app.onChange((context) => {})       the language or the address changed
+//   const { token } = await app.token() says who the person is, for the backend of the app: a
+//                                       plugin token that lives five minutes (see docs/plugins.md)
 globalThis.nuevos = {
   connect() {
     return (this.connected ??= new Promise((resolve, reject) => {
@@ -48,6 +50,12 @@ function open(port, ready) {
       return () => listeners.delete(listener);
     },
     toast: (text, kind = 'success') => port.postMessage({ kind, text: String(text), type: 'toast' }),
+    token() {
+      const id = ++last;
+      const answer = new Promise((resolve, reject) => waiting.set(id, { reject, resolve }));
+      port.postMessage({ id, type: 'token' });
+      return answer;
+    },
   };
   port.onmessage = ({ data: m }) => {
     if (m.type === 'context') {
@@ -59,6 +67,10 @@ function open(port, ready) {
     }
     const w = waiting.get(m.id);
     if (!w) return;
+    if (m.type === 'token') {
+      waiting.delete(m.id);
+      return void w.resolve({ expires_at: m.expires_at, token: m.token });
+    }
     if (m.type === 'response') {
       const empty = [204, 205, 304].includes(m.status);
       const body = empty ? null : new ReadableStream({ cancel: () => (waiting.delete(m.id), port.postMessage({ id: m.id, type: 'abort' })), start: (c) => void (w.stream = c) });

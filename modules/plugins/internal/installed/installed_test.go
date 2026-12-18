@@ -187,7 +187,6 @@ func TestAPIItemsAppsPermissionsAndRemoval(t *testing.T) {
 
 	alpha := pluginFound("alpha", "Beta", &pack.App{
 		URL: "https://example.com/alpha", Icon: "AppWindow", Area: "app",
-		Permissions: server.Grants{"knowledge:read": server.All},
 	}, pack.Files{
 		"skills/one/SKILL.md": []byte("---\nname: one\ndescription: Do one\n---\nUse one.\n"),
 		"agents/helper.md":    []byte("---\nname: helper\n---\nHelp.\n"),
@@ -195,6 +194,7 @@ func TestAPIItemsAppsPermissionsAndRemoval(t *testing.T) {
 	})
 	alpha.Skills = []pack.Skill{{Name: "one", Description: "Do one", Path: "skills/one/SKILL.md"}}
 	alpha.Agents = []pack.Agent{{Name: "helper", Description: "Helps", Path: "agents/helper.md"}}
+	alpha.Permissions = server.Grants{"knowledge:read": server.All}
 	gamma := pluginFound("gamma", "Alpha", nil, pack.Files{})
 	if _, err := e.svc.save(ctx, caller("t", "ann"), "", []pack.Found{alpha, gamma}); err != nil {
 		t.Fatal(err)
@@ -202,9 +202,9 @@ func TestAPIItemsAppsPermissionsAndRemoval(t *testing.T) {
 
 	companyApp := &pack.App{
 		URL: "https://company.example/app", Icon: "Blocks", Area: "app",
-		Permissions: server.Grants{"plugins:read": server.All},
 	}
 	company := pluginFound("comp", "Zeta", companyApp, pack.Files{"comp.txt": []byte("company\n")})
+	company.Permissions = server.Grants{"plugins:read": server.All}
 	e.svc.company = []pack.Found{company}
 	e.svc.allow = map[string][]string{"comp": {"t"}}
 
@@ -227,7 +227,7 @@ func TestAPIItemsAppsPermissionsAndRemoval(t *testing.T) {
 		t.Fatalf("detail: %d %s", code, raw)
 	}
 	detail := decodeJSON[Detail](t, raw)
-	if detail.Plugin.Name != "alpha" || detail.Plugin.Title != "Beta" || detail.AppAllowed ||
+	if detail.Plugin.Name != "alpha" || detail.Plugin.Title != "Beta" || detail.Agreed ||
 		len(detail.Files) != 3 || detail.Files[0] != "agents/helper.md" || detail.Files[1] != "notes.txt" ||
 		detail.Files[2] != "skills/one/SKILL.md" || len(detail.Contents.Skills) != 1 {
 		t.Fatalf("detail: %+v", detail)
@@ -247,7 +247,7 @@ func TestAPIItemsAppsPermissionsAndRemoval(t *testing.T) {
 	if tools, err := e.svc.Tools(ctx, module.Scope{Tenant: "other"}); err != nil || len(tools) != 0 {
 		t.Fatalf("other tools: %+v %v", tools, err)
 	}
-	if files, err := e.svc.PluginFiles(ctx, "other"); err != nil || len(files) != 0 {
+	if files, err := e.svc.PluginFiles(ctx, "other", nil); err != nil || len(files) != 0 {
 		t.Fatalf("other files: %v %v", files, err)
 	}
 	if agents, err := e.svc.PluginAgents(ctx, "other"); err != nil || len(agents) != 0 {
@@ -268,7 +268,7 @@ func TestAPIItemsAppsPermissionsAndRemoval(t *testing.T) {
 	}{
 		{"switch", "PATCH", "/v1/plugins/items/alpha", `{"enabled":false}`},
 		{"remove", "DELETE", "/v1/plugins/items/alpha", ""},
-		{"allow app", "PUT", "/v1/plugins/items/alpha/app", `{"permissions":{"knowledge:read":"all"}}`},
+		{"allow permissions", "PUT", "/v1/plugins/items/alpha/permissions", `{"permissions":{"knowledge:read":"all"}}`},
 		{"service", "POST", "/v1/plugins/imports/service", `{"title":"X","url":"https://example.com"}`},
 		{"address", "POST", "/v1/plugins/imports/address", `{"url":"https://example.com/x.zip"}`},
 	} {
@@ -284,7 +284,7 @@ func TestAPIItemsAppsPermissionsAndRemoval(t *testing.T) {
 		t.Fatalf("wrong upload type: %d %s", code, raw)
 	}
 
-	// The agreement must equal the app and is stored only then.
+	// The agreement must equal what the plugin asks for and is stored only then.
 	code, raw = e.req("GET", "/v1/plugins/apps", "t", "ann", "")
 	if code != 200 {
 		t.Fatalf("apps before agree: %d %s", code, raw)
@@ -292,17 +292,18 @@ func TestAPIItemsAppsPermissionsAndRemoval(t *testing.T) {
 	if apps := decodeJSON[server.List[App]](t, raw); apps.Total != 1 || apps.Items[0].Plugin != "comp" || len(apps.Items[0].Permissions) != 1 {
 		t.Fatalf("apps before agree: %+v", apps)
 	}
-	if code, raw = e.req("PUT", "/v1/plugins/items/alpha/app", "t", "ann", `{"permissions":{"knowledge:write":"own"}}`); code != 409 {
+	if code, raw = e.req("PUT", "/v1/plugins/items/alpha/permissions", "t", "ann", `{"permissions":{"knowledge:write":"own"}}`); code != 409 {
 		t.Fatalf("wrong agreement: %d %s", code, raw)
 	}
-	code, raw = e.req("PUT", "/v1/plugins/items/alpha/app", "t", "ann", `{"permissions":{"knowledge:read":"all"}}`)
+	code, raw = e.req("PUT", "/v1/plugins/items/alpha/permissions", "t", "ann", `{"permissions":{"knowledge:read":"all"}}`)
 	if code != 200 {
 		t.Fatalf("agree: %d %s", code, raw)
 	}
-	app := decodeJSON[App](t, raw)
-	if app.Plugin != "alpha" || app.Title != "Beta" || app.URL != "https://example.com/alpha" ||
-		app.Icon != "AppWindow" || app.Area != "app" || app.Permissions["knowledge:read"] != server.All {
-		t.Fatalf("app: %+v", app)
+	agreed := decodeJSON[Detail](t, raw)
+	if agreed.Plugin.Name != "alpha" || agreed.Plugin.Title != "Beta" || !agreed.Agreed ||
+		agreed.Contents.App == nil || agreed.Contents.App.URL != "https://example.com/alpha" ||
+		agreed.Contents.Permissions["knowledge:read"] != server.All {
+		t.Fatalf("agree answer: %+v", agreed)
 	}
 	code, raw = e.req("GET", "/v1/plugins/apps", "t", "ann", "")
 	if code != 200 {
@@ -344,9 +345,14 @@ func TestAPIItemsAppsPermissionsAndRemoval(t *testing.T) {
 	if err != nil || len(tools) != 1 || !strings.Contains(tools[0].Description, "alpha:one: Do one") {
 		t.Fatalf("tools before disable: %+v %v", tools, err)
 	}
-	files, err := e.svc.PluginFiles(ctx, "t")
+	files, err := e.svc.PluginFiles(ctx, "t", nil)
 	if err != nil || string(files["alpha/notes.txt"]) != "notes\n" || string(files["comp/comp.txt"]) != "company\n" {
 		t.Fatalf("files before disable: %v %v", files, err)
+	}
+	// A run that may use only one plugin gets only its files.
+	files, err = e.svc.PluginFiles(ctx, "t", json.RawMessage(`{"plugins":["comp"]}`))
+	if _, other := files["alpha/notes.txt"]; err != nil || other || string(files["comp/comp.txt"]) != "company\n" {
+		t.Fatalf("files of a run limited to comp: %v %v", files, err)
 	}
 	agents, err := e.svc.PluginAgents(ctx, "t")
 	wantSystem := pack.Instructions("alpha", []byte("---\nname: helper\n---\nHelp.\n"))
@@ -365,7 +371,7 @@ func TestAPIItemsAppsPermissionsAndRemoval(t *testing.T) {
 	if _, err := e.h.Tools["plugins"].Call(ctx, module.Scope{Tenant: "t"}, "skill", `{"name":"alpha:one"}`); err == nil {
 		t.Fatal("disabled plugin skill was readable")
 	}
-	files, _ = e.svc.PluginFiles(ctx, "t")
+	files, _ = e.svc.PluginFiles(ctx, "t", nil)
 	if _, ok := files["alpha/notes.txt"]; ok {
 		t.Fatalf("disabled plugin files were offered: %v", files)
 	}
@@ -382,7 +388,7 @@ func TestAPIItemsAppsPermissionsAndRemoval(t *testing.T) {
 		t.Fatalf("enable: %d %s", code, raw)
 	}
 	code, raw = e.req("GET", "/v1/plugins/items/alpha", "t", "ann", "")
-	if code != 200 || !decodeJSON[Detail](t, raw).AppAllowed {
+	if code != 200 || !decodeJSON[Detail](t, raw).Agreed {
 		t.Fatalf("detail after enable: %d %s", code, raw)
 	}
 
@@ -414,6 +420,139 @@ func TestAPIItemsAppsPermissionsAndRemoval(t *testing.T) {
 	}
 	if code, _ := e.req("GET", "/v1/plugins/items/boom", "t", "ann", ""); code != 200 {
 		t.Fatalf("plugin was deleted despite Forget failure: %d", code)
+	}
+}
+
+// Allowed is what a plugin (its page and its servers alike) may do now:
+// agreed permissions for a plugin of the workspace, the asked permissions
+// for a plugin of the company, 403 for anything else. No page is needed.
+func TestAllowedAndAgreeWithoutPage(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+
+	forbidden := func(err error, msg string) {
+		t.Helper()
+		se := apiError(t, err)
+		if se.Status != 403 || se.Detail.Code != "forbidden" || se.Detail.Message != msg {
+			t.Fatalf("error %+v, want 403 forbidden %q", se, msg)
+		}
+	}
+
+	// A plugin with only a server, no page.
+	srv := pluginFound("srvonly", "Srv Only", nil, pack.Files{})
+	srv.Servers = []pack.Server{{Name: "api", URL: "https://example.com/mcp", Token: true}}
+	srv.Permissions = server.Grants{"knowledge:read": server.All, "knowledge:write": server.Own}
+	if _, err := e.svc.save(ctx, caller("t", "ann"), "", []pack.Found{srv}); err != nil {
+		t.Fatal(err)
+	}
+	// Before anybody agreed: nothing, and no error. The page grants stay 403.
+	if g, err := e.svc.Allowed(ctx, "t", "srvonly"); err != nil || len(g) != 0 {
+		t.Fatalf("Allowed before agree: %v %v", g, err)
+	}
+	if _, err := e.svc.AppGrants(ctx, "t", "srvonly"); err == nil {
+		t.Fatal("AppGrants of a plugin without a page succeeded")
+	} else {
+		forbidden(err, "this app is not installed")
+	}
+	if code, raw := e.req("PUT", "/v1/plugins/items/srvonly/permissions", "t", "ann", `{"permissions":{"knowledge:read":"all"}}`); code != 409 {
+		t.Fatalf("agree to less than asked: %d %s", code, raw)
+	}
+	code, raw := e.req("PUT", "/v1/plugins/items/srvonly/permissions", "t", "ann", `{"permissions":{"knowledge:read":"all","knowledge:write":"own"}}`)
+	if code != 200 {
+		t.Fatalf("agree without a page: %d %s", code, raw)
+	}
+	detail := decodeJSON[Detail](t, raw)
+	if detail.Plugin.Name != "srvonly" || !detail.Agreed || detail.Contents.App != nil ||
+		detail.Contents.Permissions["knowledge:write"] != server.Own ||
+		len(detail.Contents.Servers) != 1 || !detail.Contents.Servers[0].Token {
+		t.Fatalf("agree answer: %+v", detail)
+	}
+	if g, err := e.svc.Allowed(ctx, "t", "srvonly"); err != nil || g["knowledge:read"] != server.All || g["knowledge:write"] != server.Own {
+		t.Fatalf("Allowed after agree: %v %v", g, err)
+	}
+	// Still no page: page requests stay refused, with the same grants otherwise.
+	if _, err := e.svc.AppGrants(ctx, "t", "srvonly"); err == nil {
+		t.Fatal("AppGrants of a plugin without a page succeeded after agree")
+	} else {
+		forbidden(err, "this app is not installed")
+	}
+
+	// Switching it off takes the permissions away again.
+	if code, raw := e.req("PATCH", "/v1/plugins/items/srvonly", "t", "ann", `{"enabled":false}`); code != 200 {
+		t.Fatalf("disable: %d %s", code, raw)
+	}
+	if _, err := e.svc.Allowed(ctx, "t", "srvonly"); err == nil {
+		t.Fatal("Allowed of a switched-off plugin succeeded")
+	} else {
+		forbidden(err, "this plugin is not installed")
+	}
+	if code, raw := e.req("PATCH", "/v1/plugins/items/srvonly", "t", "ann", `{"enabled":true}`); code != 200 {
+		t.Fatalf("enable: %d %s", code, raw)
+	}
+
+	// A plugin of the company: the asked permissions, page or not.
+	comp := pluginFound("compsrv", "Comp Srv", nil, pack.Files{})
+	comp.Permissions = server.Grants{"knowledge:read": server.Own}
+	e.svc.company = []pack.Found{comp}
+	e.svc.allow = map[string][]string{"compsrv": {"t"}}
+	if g, err := e.svc.Allowed(ctx, "t", "compsrv"); err != nil || g["knowledge:read"] != server.Own {
+		t.Fatalf("Allowed company: %v %v", g, err)
+	}
+	if _, err := e.svc.Allowed(ctx, "other", "compsrv"); err == nil {
+		t.Fatal("Allowed of a company plugin in an unlisted workspace succeeded")
+	} else {
+		forbidden(err, "this plugin is not installed")
+	}
+	if _, err := e.svc.Allowed(ctx, "t", "nope"); err == nil {
+		t.Fatal("Allowed of an unknown plugin succeeded")
+	} else {
+		forbidden(err, "this plugin is not installed")
+	}
+
+	// A change of the asked permissions resets the agreement, also with no page.
+	changed := pluginFound("srvonly", "Srv Only", nil, pack.Files{})
+	changed.Servers = srv.Servers
+	changed.Permissions = server.Grants{"knowledge:read": server.All}
+	if _, err := e.svc.save(ctx, caller("t", "ann"), "", []pack.Found{changed}); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := e.svc.Allowed(ctx, "t", "srvonly"); err != nil || len(g) != 0 {
+		t.Fatalf("Allowed after a permission change: %v %v", g, err)
+	}
+
+	// A row saved before permissions belonged to the plugin: they are read
+	// from contents.app.permissions.
+	old := pluginFound("old", "Old", &pack.App{URL: "https://example.com/old", Icon: "AppWindow", Area: "app"}, pack.Files{})
+	if _, err := e.svc.save(ctx, caller("t", "ann"), "", []pack.Found{old}); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"name":"old","title":"Old","format":"agent-plugins","skills":[],"servers":[],"agents":[],"app":{"url":"https://example.com/old","icon":"AppWindow","area":"app","permissions":{"knowledge:read":"all"}},"values":[],"skipped":[]}`
+	if _, err := e.svc.DB.Exec(ctx, `UPDATE plugins.plugins SET contents = $3, allowed = NULL WHERE tenant = $1 AND name = $2`, "t", "old", legacy); err != nil {
+		t.Fatal(err)
+	}
+	code, raw = e.req("GET", "/v1/plugins/items/old", "t", "ann", "")
+	if code != 200 {
+		t.Fatalf("legacy detail: %d %s", code, raw)
+	}
+	legacyDetail := decodeJSON[Detail](t, raw)
+	if legacyDetail.Contents.Permissions["knowledge:read"] != server.All || legacyDetail.Agreed {
+		t.Fatalf("legacy detail: %+v", legacyDetail)
+	}
+	if g, err := e.svc.Allowed(ctx, "t", "old"); err != nil || len(g) != 0 {
+		t.Fatalf("Allowed legacy before agree: %v %v", g, err)
+	}
+	if code, raw := e.req("PUT", "/v1/plugins/items/old/permissions", "t", "ann", `{"permissions":{"knowledge:read":"all"}}`); code != 200 {
+		t.Fatalf("agree legacy: %d %s", code, raw)
+	}
+	if g, err := e.svc.Allowed(ctx, "t", "old"); err != nil || g["knowledge:read"] != server.All {
+		t.Fatalf("Allowed legacy after agree: %v %v", g, err)
+	}
+	if g, err := e.svc.AppGrants(ctx, "t", "old"); err != nil || g["knowledge:read"] != server.All {
+		t.Fatalf("AppGrants legacy after agree: %v %v", g, err)
+	}
+	// Page requests of a plugin that nobody agreed to stay limited.
+	if _, err := e.svc.AppGrants(ctx, "t", "srvonly"); err == nil {
+		t.Fatal("AppGrants without a page succeeded")
 	}
 }
 
@@ -471,19 +610,20 @@ func TestImportSelectionAndReplace(t *testing.T) {
 	}
 
 	// Replace keeps enabled and the agreement only while the app is the same.
-	app1 := &pack.App{URL: "https://example.com/app", Icon: "AppWindow", Area: "app",
-		Permissions: server.Grants{"knowledge:read": server.All}}
+	app1 := &pack.App{URL: "https://example.com/app", Icon: "AppWindow", Area: "app"}
 	first := pluginFound("rep", "Rep", app1, pack.Files{"old.txt": []byte("old")})
+	first.Permissions = server.Grants{"knowledge:read": server.All}
 	if _, err := e.svc.save(ctx, caller("t", "ann"), "", []pack.Found{first}); err != nil {
 		t.Fatal(err)
 	}
-	if code, raw := e.req("PUT", "/v1/plugins/items/rep/app", "t", "ann", `{"permissions":{"knowledge:read":"all"}}`); code != 200 {
+	if code, raw := e.req("PUT", "/v1/plugins/items/rep/permissions", "t", "ann", `{"permissions":{"knowledge:read":"all"}}`); code != 200 {
 		t.Fatalf("agree rep: %d %s", code, raw)
 	}
 	if code, raw := e.req("PATCH", "/v1/plugins/items/rep", "t", "ann", `{"enabled":false}`); code != 200 {
 		t.Fatalf("disable rep: %d %s", code, raw)
 	}
 	second := pluginFound("rep", "Rep New", app1, pack.Files{"new.txt": []byte("new")})
+	second.Permissions = server.Grants{"knowledge:read": server.All}
 	if _, err := e.svc.save(ctx, caller("t", "ann"), "", []pack.Found{second}); err != nil {
 		t.Fatal(err)
 	}
@@ -492,18 +632,18 @@ func TestImportSelectionAndReplace(t *testing.T) {
 		t.Fatalf("rep after replace: %d %s", code, raw)
 	}
 	detail := decodeJSON[Detail](t, raw)
-	if detail.Plugin.Enabled || !detail.AppAllowed || detail.Plugin.Title != "Rep New" ||
+	if detail.Plugin.Enabled || !detail.Agreed || detail.Plugin.Title != "Rep New" ||
 		len(detail.Files) != 1 || detail.Files[0] != "new.txt" {
 		t.Fatalf("same app replace: %+v", detail)
 	}
-	files, _ := e.svc.PluginFiles(ctx, "t")
+	files, _ := e.svc.PluginFiles(ctx, "t", nil)
 	if _, ok := files["rep/new.txt"]; ok {
 		t.Fatalf("disabled replaced plugin files were offered: %v", files)
 	}
 	if code, raw := e.req("PATCH", "/v1/plugins/items/rep", "t", "ann", `{"enabled":true}`); code != 200 {
 		t.Fatalf("enable rep: %d %s", code, raw)
 	}
-	files, _ = e.svc.PluginFiles(ctx, "t")
+	files, _ = e.svc.PluginFiles(ctx, "t", nil)
 	if _, ok := files["rep/old.txt"]; ok || string(files["rep/new.txt"]) != "new" {
 		t.Fatalf("files after replace: %v", files)
 	}
@@ -512,55 +652,57 @@ func TestImportSelectionAndReplace(t *testing.T) {
 		t.Fatalf("apps after same app replace: %d %s", code, raw)
 	}
 
-	app2 := &pack.App{URL: app1.URL, Icon: app1.Icon, Area: app1.Area,
-		Permissions: server.Grants{"knowledge:write": server.Own}}
+	app2 := &pack.App{URL: app1.URL, Icon: app1.Icon, Area: app1.Area}
 	third := pluginFound("rep", "Rep Three", app2, pack.Files{"three.txt": []byte("3")})
+	third.Permissions = server.Grants{"knowledge:write": server.Own}
 	if _, err := e.svc.save(ctx, caller("t", "ann"), "", []pack.Found{third}); err != nil {
 		t.Fatal(err)
 	}
 	code, raw = e.req("GET", "/v1/plugins/items/rep", "t", "ann", "")
-	if code != 200 || decodeJSON[Detail](t, raw).AppAllowed {
+	if code != 200 || decodeJSON[Detail](t, raw).Agreed {
 		t.Fatalf("agreement after permission change was kept: %d %s", code, raw)
 	}
 	code, raw = e.req("GET", "/v1/plugins/apps", "t", "ann", "")
 	if code != 200 || !strings.Contains(raw, `"total":0`) {
 		t.Fatalf("apps after permission change: %d %s", code, raw)
 	}
-	if code, _ := e.req("PUT", "/v1/plugins/items/rep/app", "t", "ann", `{"permissions":{"knowledge:read":"all"}}`); code != 409 {
+	if code, _ := e.req("PUT", "/v1/plugins/items/rep/permissions", "t", "ann", `{"permissions":{"knowledge:read":"all"}}`); code != 409 {
 		t.Fatalf("old agreement after permission change: %d", code)
 	}
-	if code, _ := e.req("PUT", "/v1/plugins/items/rep/app", "t", "ann", `{"permissions":{"knowledge:write":"own"}}`); code != 200 {
+	if code, _ := e.req("PUT", "/v1/plugins/items/rep/permissions", "t", "ann", `{"permissions":{"knowledge:write":"own"}}`); code != 200 {
 		t.Fatalf("new agreement: %d", code)
 	}
 
-	app3 := &pack.App{URL: "https://example.com/other", Icon: app2.Icon, Area: app2.Area, Permissions: app2.Permissions}
+	app3 := &pack.App{URL: "https://example.com/other", Icon: app2.Icon, Area: app2.Area}
 	fourth := pluginFound("rep", "Rep Four", app3, pack.Files{})
+	fourth.Permissions = server.Grants{"knowledge:write": server.Own}
 	if _, err := e.svc.save(ctx, caller("t", "ann"), "", []pack.Found{fourth}); err != nil {
 		t.Fatal(err)
 	}
 	code, raw = e.req("GET", "/v1/plugins/items/rep", "t", "ann", "")
-	if code != 200 || decodeJSON[Detail](t, raw).AppAllowed {
+	if code != 200 || decodeJSON[Detail](t, raw).Agreed {
 		t.Fatalf("agreement after url change was kept: %d %s", code, raw)
 	}
 
 	// An empty object of permissions is a valid agreement, distinct from NULL.
 	empty := pluginFound("emptyapp", "Empty App", &pack.App{
-		URL: "https://example.com/empty", Icon: "Blocks", Area: "app", Permissions: server.Grants{},
+		URL: "https://example.com/empty", Icon: "Blocks", Area: "app",
 	}, pack.Files{})
+	empty.Permissions = server.Grants{}
 	if _, err := e.svc.save(ctx, caller("t", "ann"), "", []pack.Found{empty}); err != nil {
 		t.Fatal(err)
 	}
-	if code, raw := e.req("GET", "/v1/plugins/items/emptyapp", "t", "ann", ""); code != 200 || decodeJSON[Detail](t, raw).AppAllowed {
+	if code, raw := e.req("GET", "/v1/plugins/items/emptyapp", "t", "ann", ""); code != 200 || decodeJSON[Detail](t, raw).Agreed {
 		t.Fatalf("empty app before agree: %d %s", code, raw)
 	}
-	if code, raw := e.req("PUT", "/v1/plugins/items/emptyapp/app", "t", "ann", `{"permissions":{"knowledge:read":"all"}}`); code != 409 {
+	if code, raw := e.req("PUT", "/v1/plugins/items/emptyapp/permissions", "t", "ann", `{"permissions":{"knowledge:read":"all"}}`); code != 409 {
 		t.Fatalf("empty app mismatch: %d %s", code, raw)
 	}
-	if code, raw := e.req("PUT", "/v1/plugins/items/emptyapp/app", "t", "ann", `{"permissions":{}}`); code != 200 {
+	if code, raw := e.req("PUT", "/v1/plugins/items/emptyapp/permissions", "t", "ann", `{"permissions":{}}`); code != 200 {
 		t.Fatalf("empty app agree: %d %s", code, raw)
 	}
 	code, raw = e.req("GET", "/v1/plugins/items/emptyapp", "t", "ann", "")
-	if code != 200 || !decodeJSON[Detail](t, raw).AppAllowed {
+	if code != 200 || !decodeJSON[Detail](t, raw).Agreed {
 		t.Fatalf("empty app after agree: %d %s", code, raw)
 	}
 	code, raw = e.req("GET", "/v1/plugins/apps", "t", "ann", "")
@@ -754,8 +896,7 @@ func TestCompanyPluginsAndAllow(t *testing.T) {
 		}
 	}
 	filesToWrite := map[string]string{
-		filepath.Join(alphaDir, "plugin.json"): manifest + `"name":"alpha","displayName":"Alpha App","extensions":{"io.github.mariojames.nuevos":{"app":
-			{"url":"https://alpha.example/app","icon":"AppWindow","permissions":{"knowledge:read":"all"}}}}}`,
+		filepath.Join(alphaDir, "plugin.json"):                    manifest + `"name":"alpha","displayName":"Alpha App","extensions":{"io.github.mariojames.nuevos":{"permissions":{"knowledge:read":"all"},"app":{"url":"https://alpha.example/app","icon":"AppWindow"}}}}`,
 		filepath.Join(alphaDir, "skills", "s", "SKILL.md"):        "---\nname: s\ndescription: Skill S\n---\nUse s.\n",
 		filepath.Join(alphaDir, pack.Extension, "agents", "a.md"): "---\nname: a\ndescription: Agent A\n---\nAgent A.\n",
 		filepath.Join(alphaDir, ".git", "config"):                 "ignored",
@@ -788,7 +929,7 @@ func TestCompanyPluginsAndAllow(t *testing.T) {
 	if err != nil || len(plugins) != 2 || !plugins[0].Company || !plugins[1].Company || plugins[0].Name != "alpha" {
 		t.Fatalf("Plugins t: %+v %v", plugins, err)
 	}
-	files, err := e.svc.PluginFiles(ctx, "t")
+	files, err := e.svc.PluginFiles(ctx, "t", nil)
 	if err != nil || string(files["alpha/skills/s/SKILL.md"]) == "" || len(files["beta/plugin.json"]) == 0 || len(files) != 4 {
 		t.Fatalf("files t: %v %v", files, err)
 	}
@@ -822,7 +963,7 @@ func TestCompanyPluginsAndAllow(t *testing.T) {
 	if err != nil || len(plugins) != 1 || plugins[0].Name != "beta" || !plugins[0].Company {
 		t.Fatalf("Plugins other: %+v %v", plugins, err)
 	}
-	files, _ = e.svc.PluginFiles(ctx, "other")
+	files, _ = e.svc.PluginFiles(ctx, "other", nil)
 	if _, ok := files["alpha/plugin.json"]; ok || len(files["beta/plugin.json"]) == 0 {
 		t.Fatalf("files other: %v", files)
 	}

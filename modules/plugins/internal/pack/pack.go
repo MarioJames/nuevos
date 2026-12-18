@@ -23,12 +23,15 @@ type Plugin struct {
 	Homepage    string `json:"homepage"`
 	Format      string `json:"format" enum:"agent-plugins,claude,codex,skills"` // "skills": only skills, without a manifest
 
-	Skills  []Skill   `json:"skills" nullable:"false"`
-	Servers []Server  `json:"servers" nullable:"false"`
-	Agents  []Agent   `json:"agents" nullable:"false"`
-	App     *App      `json:"app,omitempty"`
-	Values  []Value   `json:"values" nullable:"false"`
-	Skipped []Skipped `json:"skipped" nullable:"false"`
+	Skills  []Skill  `json:"skills" nullable:"false"`
+	Servers []Server `json:"servers" nullable:"false"`
+	Agents  []Agent  `json:"agents" nullable:"false"`
+	App     *App     `json:"app,omitempty"`
+	// Permissions is what the plugin asks to do in nuevos, for its page and for
+	// its servers alike. Somebody has to agree before any of it counts.
+	Permissions server.Grants `json:"permissions,omitempty"`
+	Values      []Value       `json:"values" nullable:"false"`
+	Skipped     []Skipped     `json:"skipped" nullable:"false"`
 }
 
 // Skill is a SKILL.md, or a command of Claude Code, which is the same without files.
@@ -46,6 +49,8 @@ type Server struct {
 	SSE     bool              `json:"sse"`
 	Headers map[string]string `json:"headers" nullable:"false"`
 	Values  []string          `json:"values" nullable:"false"`
+	// Token asks for the plugin token of the person in every request (X-Nuevos-Token).
+	Token bool `json:"token,omitempty"`
 }
 
 // Agent is an assistant: instructions with a name.
@@ -55,15 +60,15 @@ type Agent struct {
 	Path        string `json:"path"`
 }
 
-// Extension is our name in "extensions" of plugin.json. Its value is {"app": App}.
+// Extension is our name in "extensions" of plugin.json. Its value holds
+// "app" and "permissions".
 const Extension = "io.github.mariojames.nuevos"
 
 // App is a web page that runs in a sandbox inside the interface.
 type App struct {
-	URL         string        `json:"url"`
-	Icon        string        `json:"icon"`
-	Area        string        `json:"area" enum:"app,settings"`
-	Permissions server.Grants `json:"permissions"`
+	URL  string `json:"url"`
+	Icon string `json:"icon"`
+	Area string `json:"area" enum:"app,settings"`
 }
 
 // Value is something each person has to fill in before a server works.
@@ -78,7 +83,7 @@ type Value struct {
 
 // Skipped is a part of the package that does not work here. The rest does.
 type Skipped struct {
-	What string `json:"what" enum:"skill,server,agent,app,hooks,other"`
+	What string `json:"what" enum:"skill,server,agent,app,permissions,hooks,other"`
 	Name string `json:"name"`
 	Why  string `json:"why" enum:"local,invalid,unsupported"` // local: it wants to start a program on the server
 }

@@ -248,7 +248,7 @@ func (s *Service) call(ctx context.Context, o offer, arguments string) (string, 
 	if err != nil {
 		return "", err
 	}
-	out, err := l.sess.Call(ctx, o.tool.Name, arguments)
+	out, err := l.sess.Call(context.WithValue(ctx, writeKey{}, !o.tool.ReadOnly), o.tool.Name, arguments)
 	s.release(l)
 	if err == nil {
 		return out, nil

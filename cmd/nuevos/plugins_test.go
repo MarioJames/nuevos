@@ -50,11 +50,12 @@ func TestAppOfPlugin(t *testing.T) {
 	const model = "http://127.0.0.1:1"
 	do, _ := peopleWith(t, fmt.Appendf(nil, `{"runs":{"models":{"m":{"base_url":%q,"api_key_secret":"k"}}},"access":{},
 		"knowledge":{"embedding":{"base_url":%q,"api_key_secret":"k","model":"e"}},"plugins":{}}`, model, model))
-	install := func(app string, head ...string) (int, string) {
-		body, kind := upload(t, map[string]string{"plugin.json": manifestHead + `"name":"crm","extensions":{"io.github.mariojames.nuevos":{"app":` + app + `}}}`})
+	install := func(ext string, head ...string) (int, string) {
+		body, kind := upload(t, map[string]string{"plugin.json": manifestHead + `"name":"crm","extensions":{"io.github.mariojames.nuevos":` + ext + `}}`})
 		return do("ann", "POST", "/v1/plugins/imports/file", body, append([]string{"Content-Type", kind}, head...)...)
 	}
-	const good = `{"url":"https://example.com/crm","icon":"AppWindow","permissions":{"knowledge:read":"all"}}`
+	const goodApp = `{"url":"https://example.com/crm","icon":"AppWindow"}`
+	const good = `{"permissions":{"knowledge:read":"all"},"app":` + goodApp + `}`
 	const yes = `{"permissions":{"knowledge:read":"all"}}`
 	app := []string{"X-Nuevos-App", "crm"}
 
@@ -67,10 +68,10 @@ func TestAppOfPlugin(t *testing.T) {
 	if code, b := do("ann", "GET", "/v1/knowledge/files", "", app...); code != 403 {
 		t.Fatalf("the app before anybody agreed: %d %s", code, b)
 	}
-	if code, b := do("ann", "PUT", "/v1/plugins/items/crm/app", `{"permissions":{"knowledge:write":"all"}}`); code < 400 {
+	if code, b := do("ann", "PUT", "/v1/plugins/items/crm/permissions", `{"permissions":{"knowledge:write":"all"}}`); code < 400 {
 		t.Fatalf("agree to something the app does not ask for: %d %s", code, b)
 	}
-	if code, b := do("ann", "PUT", "/v1/plugins/items/crm/app", yes); code != 200 {
+	if code, b := do("ann", "PUT", "/v1/plugins/items/crm/permissions", yes); code != 200 || !strings.Contains(b, `"agreed":true`) || !strings.Contains(b, `"permissions":{"knowledge:read":"all"}`) {
 		t.Fatalf("agree: %d %s", code, b)
 	}
 	if code, b := do("ann", "GET", "/v1/knowledge/files", "", app...); code != 200 || !strings.Contains(b, `"total":0`) {
@@ -80,7 +81,7 @@ func TestAppOfPlugin(t *testing.T) {
 		{"upload a file", "PUT", "/v1/knowledge/files/a?collection=c&title=x", "text"},
 		{"start a run", "POST", "/v1/runs", `{"model":"m","messages":[{"role":"user","content":"hi"}]}`},
 		{"list plugins", "GET", "/v1/plugins/items", ""},
-		{"agree to more", "PUT", "/v1/plugins/items/crm/app", yes},
+		{"agree to more", "PUT", "/v1/plugins/items/crm/permissions", yes},
 		{"remove a plugin", "DELETE", "/v1/plugins/items/crm", ""},
 	} {
 		if code, b := do("ann", c.method, c.path, c.body, app...); code != 403 {
@@ -106,7 +107,7 @@ func TestAppOfPlugin(t *testing.T) {
 	}
 
 	// An update that asks for more stops the app until somebody agrees again.
-	if code, b := install(`{"url":"https://example.com/crm","icon":"AppWindow","permissions":{"knowledge:read":"all","knowledge:write":"all"}}`); code != 200 {
+	if code, b := install(`{"permissions":{"knowledge:read":"all","knowledge:write":"all"},"app":` + goodApp + `}`); code != 200 {
 		t.Fatalf("update: %d %s", code, b)
 	}
 	if code, b := do("ann", "PUT", "/v1/knowledge/files/a?collection=c&title=x", "text", app...); code != 403 {
@@ -115,7 +116,7 @@ func TestAppOfPlugin(t *testing.T) {
 	if code, b := install(good); code != 200 {
 		t.Fatalf("update: %d %s", code, b)
 	}
-	if code, b := do("ann", "PUT", "/v1/plugins/items/crm/app", yes); code != 200 {
+	if code, b := do("ann", "PUT", "/v1/plugins/items/crm/permissions", yes); code != 200 {
 		t.Fatalf("agree: %d %s", code, b)
 	}
 	for _, c := range []struct {

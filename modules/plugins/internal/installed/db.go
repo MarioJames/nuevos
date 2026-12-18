@@ -40,6 +40,18 @@ func scanDBPlugin(scan func(...any) error) (dbPlugin, error) {
 	if err := json.Unmarshal([]byte(contents), &p.Contents); err != nil {
 		return p, err
 	}
+	// Rows saved before permissions belonged to the plugin hold them in
+	// contents.app.permissions. Read those as the permissions of the plugin.
+	if len(p.Contents.Permissions) == 0 {
+		var legacy struct {
+			App *struct {
+				Permissions server.Grants `json:"permissions"`
+			} `json:"app"`
+		}
+		if err := json.Unmarshal([]byte(contents), &legacy); err == nil && legacy.App != nil {
+			p.Contents.Permissions = legacy.App.Permissions
+		}
+	}
 	p.Contents = normalize(p.Contents)
 	return p, nil
 }
@@ -156,7 +168,7 @@ func (s *Service) detail(ctx context.Context, tenant, name string) (Detail, erro
 		rows.Close()
 		return Detail{
 			Plugin: installedPlugin(p), Contents: p.Contents,
-			AppAllowed: p.Agreed && p.Contents.App != nil, Files: paths,
+			Agreed: p.Agreed, Files: paths,
 		}, nil
 	}
 	if f, allowed := s.companyAllowedByName(tenant, name); allowed {
@@ -168,7 +180,7 @@ func (s *Service) detail(ctx context.Context, tenant, name string) (Detail, erro
 		sort.Strings(paths)
 		return Detail{
 			Plugin: companyPlugin(f), Contents: contents,
-			AppAllowed: contents.App != nil, Files: paths,
+			Agreed: true, Files: paths,
 		}, nil
 	}
 	return Detail{}, server.NotFound("plugin")
@@ -176,9 +188,9 @@ func (s *Service) detail(ctx context.Context, tenant, name string) (Detail, erro
 
 func sameApp(old, next *pack.App) bool {
 	if old == nil || next == nil {
-		return false
+		return old == nil && next == nil
 	}
-	return old.URL == next.URL && maps.Equal(nonNilGrants(old.Permissions), nonNilGrants(next.Permissions))
+	return old.URL == next.URL
 }
 
 // sameServers tells whether what people saved for a plugin still goes to the same places.
@@ -236,7 +248,7 @@ func (s *Service) save(ctx context.Context, me *server.Caller, source string, fo
 			} else {
 				query := `UPDATE plugins.plugins SET source = $3, contents = $4, installed_by = $5, allowed = NULL, updated_at = now()
 					WHERE tenant = $1 AND name = $2`
-				if sameApp(old.Contents.App, p.App) {
+				if sameApp(old.Contents.App, p.App) && maps.Equal(nonNilGrants(old.Contents.Permissions), nonNilGrants(p.Permissions)) {
 					query = `UPDATE plugins.plugins SET source = $3, contents = $4, installed_by = $5, updated_at = now()
 						WHERE tenant = $1 AND name = $2`
 				}
@@ -280,7 +292,7 @@ func appOf(name string, p pack.Plugin, app *pack.App) App {
 	}
 	return App{
 		Plugin: name, Title: titleOf(p, name), URL: app.URL, Icon: app.Icon, Area: area,
-		Permissions: nonNilGrants(app.Permissions),
+		Permissions: nonNilGrants(p.Permissions),
 	}
 }
 
@@ -357,39 +369,34 @@ func (s *Service) remove(ctx context.Context, me *server.Caller, name string) er
 	})
 }
 
-func (s *Service) allowApp(ctx context.Context, me *server.Caller, name string, perms server.Grants) (App, error) {
+func (s *Service) allowPermissions(ctx context.Context, me *server.Caller, name string, perms server.Grants) (Detail, error) {
 	p, ok, err := s.dbPlugin(ctx, me.Tenant, name)
 	if err != nil {
-		return App{}, err
+		return Detail{}, err
 	}
 	company := false
 	if !ok {
 		f, allowed := s.companyAllowedByName(me.Tenant, name)
 		if !allowed {
-			return App{}, server.NotFound("plugin")
+			return Detail{}, server.NotFound("plugin")
 		}
 		p = dbPlugin{Name: f.Plugin.Name, Contents: normalize(f.Plugin)}
 		company = true
 	}
-	if p.Contents.App == nil {
-		return App{}, server.NotFound("app")
-	}
-	if !maps.Equal(nonNilGrants(perms), nonNilGrants(p.Contents.App.Permissions)) {
-		return App{}, server.Conflict("the app has changed since it was opened")
+	if !maps.Equal(nonNilGrants(perms), nonNilGrants(p.Contents.Permissions)) {
+		return Detail{}, server.Conflict("the permissions have changed since it was opened")
 	}
 	if !company {
 		raw, err := json.Marshal(nonNilGrants(perms))
 		if err != nil {
-			return App{}, err
+			return Detail{}, err
 		}
 		if _, err := s.DB.Exec(ctx, `UPDATE plugins.plugins SET allowed = $3, updated_at = now() WHERE tenant = $1 AND name = $2`,
 			me.Tenant, name, string(raw)); err != nil {
-			return App{}, err
+			return Detail{}, err
 		}
 	}
-	app := *p.Contents.App
-	app.Permissions = nonNilGrants(perms)
-	return appOf(p.Name, p.Contents, &app), nil
+	return s.detail(ctx, me.Tenant, name)
 }
 
 func (s *Service) uniqueName(ctx context.Context, tenant, base string) (string, error) {

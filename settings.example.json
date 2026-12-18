@@ -1,5 +1,6 @@
 {
   "platform": {
+    "url": "https://nuevos.example.com",
     "allow_networks": [
       "10.1.0.0/16"
     ]

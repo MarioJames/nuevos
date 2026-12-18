@@ -59,9 +59,16 @@ type Service struct {
 	Allow   []netip.Prefix // see package public
 	// Plugins returns what a workspace can use right now.
 	Plugins func(ctx context.Context, tenant string) ([]pack.Installed, error)
+	// Tokens makes the plugin token for a server that asks for it. See package token.
+	Tokens Minter
 
 	mu   sync.Mutex
 	open map[who]*live
+}
+
+// Minter is token.Service.Mint.
+type Minter interface {
+	Mint(ctx context.Context, tenant, subject, plugin, audience string, write bool) (token string, expires time.Time, err error)
 }
 
 // who is one person at one server.

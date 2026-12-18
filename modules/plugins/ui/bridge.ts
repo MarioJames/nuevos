@@ -78,9 +78,31 @@ export class Bridge {
         if (typeof m.text === 'string' && m.text) this.options.onToast(m.kind === 'error' ? 'error' : 'success', m.text.slice(0, 200));
         return;
       }
+      case 'token': {
+        if (typeof m.id === 'number') await this.token(m.id);
+        return;
+      }
       case 'fetch': {
         if (typeof m.id === 'number' && !this.running.has(m.id)) await this.send(m);
       }
+    }
+  }
+
+  /** The app asks who the person is, to tell its own backend. */
+  private async token(id: number) {
+    const say = (what: object) => this.port.postMessage({ id, ...what });
+    try {
+      // As the person and not as the app: an app may not call /v1/plugins itself.
+      const response = await (this.options.fetch ?? fetch)(`${this.options.origin}/v1/plugins/tokens`, {
+        body: JSON.stringify({ plugin: this.context.app }),
+        headers: { 'Content-Type': 'application/json' },
+        method: 'POST',
+      });
+      const answer = await response.json();
+      if (response.ok) say({ expires_at: answer.expires_at, token: answer.token, type: 'token' });
+      else say({ refused: typeof answer?.error?.message === 'string' ? answer.error.message : 'no token', type: 'failed' });
+    } catch {
+      say({ refused: 'the service cannot be reached', type: 'failed' });
     }
   }
 

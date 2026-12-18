@@ -129,14 +129,14 @@
         ],
         "type": "object"
       },
-      "AllowAppBody": {
+      "AllowPermissionsBody": {
         "additionalProperties": false,
         "properties": {
           "permissions": {
             "additionalProperties": {
               "type": "string"
             },
-            "description": "exactly what the app asks for, as the person saw it",
+            "description": "exactly what the plugin asks for, as the person saw it",
             "type": "object"
           }
         },
@@ -603,7 +603,7 @@
       "InstalledDetail": {
         "additionalProperties": false,
         "properties": {
-          "app_allowed": {
+          "agreed": {
             "type": "boolean"
           },
           "contents": {
@@ -622,7 +622,7 @@
         "required": [
           "plugin",
           "contents",
-          "app_allowed",
+          "agreed",
           "files"
         ],
         "type": "object"
@@ -1028,6 +1028,20 @@
         ],
         "type": "object"
       },
+      "MintInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "plugin": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin"
+        ],
+        "type": "object"
+      },
       "NoticesItem": {
         "additionalProperties": false,
         "properties": {
@@ -1136,12 +1150,6 @@
           "icon": {
             "type": "string"
           },
-          "permissions": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "type": "object"
-          },
           "url": {
             "type": "string"
           }
@@ -1149,8 +1157,7 @@
         "required": [
           "url",
           "icon",
-          "area",
-          "permissions"
+          "area"
         ],
         "type": "object"
       },
@@ -1186,6 +1193,12 @@
           },
           "name": {
             "type": "string"
+          },
+          "permissions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
           },
           "servers": {
             "items": {
@@ -1249,6 +1262,9 @@
           "sse": {
             "type": "boolean"
           },
+          "token": {
+            "type": "boolean"
+          },
           "url": {
             "type": "string"
           },
@@ -1300,6 +1316,7 @@
               "server",
               "agent",
               "app",
+              "permissions",
               "hooks",
               "other"
             ],
@@ -1492,6 +1509,23 @@
           "cron",
           "timezone",
           "request"
+        ],
+        "type": "object"
+      },
+      "TokenMintOutput": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "expires_at"
         ],
         "type": "object"
       },
@@ -3445,9 +3479,9 @@
         "x-permission": "plugins:manage"
       }
     },
-    "/v1/plugins/items/{name}/app": {
+    "/v1/plugins/items/{name}/permissions": {
       "put": {
-        "operationId": "plugins-put-items-name-app",
+        "operationId": "plugins-put-items-name-permissions",
         "parameters": [
           {
             "in": "path",
@@ -3462,7 +3496,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AllowAppBody"
+                "$ref": "#/components/schemas/AllowPermissionsBody"
               }
             }
           },
@@ -3473,7 +3507,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InstalledApp"
+                  "$ref": "#/components/schemas/InstalledDetail"
                 }
               }
             },
@@ -3536,6 +3570,47 @@
         ],
         "x-owned": true,
         "x-permission": "plugins:write"
+      }
+    },
+    "/v1/plugins/tokens": {
+      "post": {
+        "operationId": "plugins-post-tokens",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MintInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenMintOutput"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "plugins"
+        ],
+        "x-permission": "plugins:read"
       }
     },
     "/v1/plugins/values/{plugin}": {

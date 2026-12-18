@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/MarioJames/nuevos/module"
 	"github.com/MarioJames/nuevos/server"
 )
 
@@ -47,6 +48,15 @@ func (s *Service) Name(ctx context.Context, subject string) (name string, err er
 		return "", nil
 	}
 	return name, err
+}
+
+// Person implements module.People.
+func (s *Service) Person(ctx context.Context, subject string) (p module.Person, err error) {
+	err = s.DB.QueryRow(ctx, `SELECT name, email, issuer, external_id FROM access.users WHERE id = $1`, subject).Scan(&p.Name, &p.Email, &p.Issuer, &p.ExternalID)
+	if errors.Is(err, pgx.ErrNoRows) { // a backend may name people that never signed in
+		return module.Person{}, nil
+	}
+	return p, err
 }
 
 // Person is somebody as the sign-in service describes them.
