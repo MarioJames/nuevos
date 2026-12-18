@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "expense",
+  "displayName": "费用报销",
+  "description": "提交和查看费用报销，并查看知识库文件数量。",
+  "version": "1.0.0",
+  "extensions": {
+    "io.github.mariojames.nuevos": {
+      "permissions": {
+        "knowledge:read": "all",
+        "knowledge:write": "own"
+      },
+      "app": {
+        "url": "http://127.0.0.1:46390/page",
+        "icon": "Banknote",
+        "area": "app"
+      }
+    }
+  }
+}

@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>费用报销</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    margin: 2rem auto;
+    max-width: 42rem;
+    padding: 0 1rem;
+    line-height: 1.6;
+    background: #ffffff;
+    color: #1a1a1a;
+  }
+  @media (prefers-color-scheme: dark) {
+    body { background: #161616; color: #e8e8e8; }
+    button { background: #2a2a2a; color: #e8e8e8; border-color: #555555; }
+    a { color: #8ab4f8; }
+  }
+  button {
+    font: inherit;
+    padding: 0.4rem 1rem;
+    border: 1px solid #888888;
+    border-radius: 0.375rem;
+    background: #f0f0f0;
+    cursor: pointer;
+  }
+  #error { color: #c0392b; }
+  @media (prefers-color-scheme: dark) { #error { color: #ff8a80; } }
+  ul { padding-left: 1.2rem; }
+  .meta { opacity: 0.75; font-size: 0.9em; }
+</style>
+<script src="__NUEVOS__/nuevos-app.js"></script>
+</head>
+<body>
+<main>
+  <h1>费用报销</h1>
+  <p class="meta"><span id="workspace">工作区：…</span> · <span id="language">语言：…</span></p>
+  <p id="who"></p>
+  <p id="email" class="meta"></p>
+  <p id="error" role="alert"></p>
+
+  <h2>我的报销</h2>
+  <ul id="expenses"></ul>
+
+  <h2>知识库</h2>
+  <p><button id="knowledge" type="button">查看知识库文件数量</button></p>
+  <p id="knowledge-result"></p>
+</main>
+<script>
+(async () => {
+  const errorEl = document.getElementById('error');
+  const fail = (e) => { errorEl.textContent = '加载失败：' + (e?.message ?? e); };
+
+  try {
+    const app = await nuevos.connect();
+    document.getElementById('workspace').textContent = '工作区：' + app.context.workspace;
+    document.getElementById('language').textContent = '语言：' + app.context.language;
+
+    const { token } = await app.token();
+    const headers = { Authorization: 'Bearer ' + token };
+
+    const meRes = await fetch('/api/me', { headers });
+    if (!meRes.ok) throw new Error('/api/me 返回 ' + meRes.status);
+    const me = await meRes.json();
+    document.getElementById('who').textContent = '已登录：' + me.name;
+    document.getElementById('email').textContent = me.email ?? '';
+
+    const listRes = await fetch('/api/expenses', { headers });
+    if (!listRes.ok) throw new Error('/api/expenses 返回 ' + listRes.status);
+    const data = await listRes.json().catch(() => []);
+    const list = Array.isArray(data) ? data : (data.expenses ?? []);
+    const ul = document.getElementById('expenses');
+    if (list.length === 0) {
+      const li = document.createElement('li');
+      li.textContent = '暂无报销记录。';
+      ul.append(li);
+    } else {
+      for (const e of list) {
+        const li = document.createElement('li');
+        li.textContent = '#' + e.number + '　¥' + e.amount + '　' + e.reason;
+        ul.append(li);
+      }
+    }
+
+    document.getElementById('knowledge').addEventListener('click', async () => {
+      const out = document.getElementById('knowledge-result');
+      try {
+        const r = await app.fetch('/v1/knowledge/files');
+        if (!r.ok) {
+          out.textContent = '知识库文件数量暂不可见（状态 ' + r.status + '）。';
+          return;
+        }
+        const body = await r.json();
+        const n = Array.isArray(body) ? body.length
+          : (typeof body.total === 'number' ? body.total : (body.items?.length ?? 0));
+        out.textContent = '知识库中有 ' + n + ' 个文件。';
+      } catch (e) {
+        out.textContent = '知识库文件数量暂不可见：' + (e?.message ?? e);
+      }
+    });
+  } catch (e) {
+    fail(e);
+  }
+})();
+</script>
+</body>
+</html>

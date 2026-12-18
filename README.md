@@ -116,6 +116,7 @@ environment: `docker run --rm -i -e DATABASE_URL -e NUEVOS_SECRET_KEYS <image> s
 | --- | --- | --- |
 | secret `platform` / `api_key` | required | Bearer key for trusted backends calling `/v1`. |
 | `platform.allow_networks` | none | Networks such as `["10.1.0.0/16", "192.168.7.5/32"]` that agents may read web pages from and people may import plugins from, on every port. Without it only public addresses. |
+| `platform.url` | empty | Address under which people reach this deployment, such as `https://nuevos.example.com`, without a trailing slash. Plugin tokens are off until it is set; the token issuer is this address. |
 | `runs.default_model` | first by name | Model of a run that names none. |
 | `runs.models.<name>.protocol` | `openai-chat` | `openai-chat`, `openai-responses` or `anthropic`. |
 | `runs.models.<name>.base_url`, `api_key_secret` | required | Provider base URL; secret of `runs` holding its API key. |
@@ -173,32 +174,27 @@ for once.
 
 ## Plugins
 
-A plugin is a folder in the open format [Agent Plugins](https://agent-plugins.org).
-The folders that Claude Code (`.claude-plugin/`) and Codex (`.codex-plugin/`)
-use work too. Workspaces install plugins from a zip file or an address; those of
-the company are in `plugins.dir`, and `plugins.allow` names the workspaces that
-get each of them, or `*`.
+A plugin is a package in the open format [Agent Plugins](https://agent-plugins.org);
+the folders of Claude Code (`.claude-plugin/`) and Codex (`.codex-plugin/`) work
+too. The specification for companies that write a plugin — package layout and
+limits, skills, servers and sign-in, the page, permissions and the plugin
+token — is in [docs/plugins.md](docs/plugins.md).
 
-| In the package | Here |
-| --- | --- |
-| `skills/<name>/SKILL.md`, `commands/*.md` | Skills: agents read them when a task fits. The files are in the sandbox below `/plugins/<plugin>/`. |
-| `mcp.json`, `.mcp.json` with a remote server | Tools of that server. Every person signs in for themselves. |
-| `agents/*.md` of Claude Code, `io.github.mariojames.nuevos/agents/*.md` in the open format | Agents that people can talk to. |
-| `extensions["io.github.mariojames.nuevos"].app` in `plugin.json` | A web page in a sandbox: `{"url", "icon", "area", "permissions"}`. |
-| Servers that start a program, hooks and anything else | Ignored, and listed as such. |
+Workspaces install plugins from a zip file or an `https` address. The plugins
+of the company are folders in `plugins.dir`; `plugins.allow` names the
+workspaces that get each of them, or `*`. Values in server addresses and
+headers are written `${KEY}`; people fill them in for themselves, and for a
+plugin of the company they can come from the secret `<plugin>/<KEY>` of the
+`plugins` section instead (`nuevos secret set plugins docs/TOKEN`). When an
+update moves a server to another address, what people saved for the plugin is
+deleted, and they connect again.
 
-Values in headers and addresses are written `${KEY}`. People fill them in; for a
-plugin of the company they come from the secret `<plugin>/<KEY>` of the section
-`plugins` when it is set (`nuevos secret set plugins docs/TOKEN`). When an update moves a service to another address, what
-people saved for the plugin is deleted, and they connect again.
-
-A run keeps the tools that it started with, so a plugin that is installed or
-connected later counts in new conversations. An agent can be limited to some
-plugins; this covers their skills and tools, while the sandbox has the files of
-every plugin of the workspace.
-
-A request with the header `X-Nuevos-App: <plugin>` can do only what both the
-person and the app may do. An app may not have a `manage` permission.
+A conversation keeps the tools it started with, so a plugin that is installed
+or connected later counts in new conversations. An agent can be limited to
+some plugins; this covers their skills and tools, and the sandbox then has
+only the files of the plugins that the conversation may use. A request may do
+only what both the plugin was allowed and the person may do; `platform.url`
+must be set for plugin tokens (see the settings table above).
 
 ## Several instances
 
@@ -250,7 +246,9 @@ module. After a change to the API or to a declaration run `pnpm types`.
 
 Each module lives in `modules/<name>/`. It imports only `module/`, `server/`,
 `platform/` and its own `internal/` packages, never another module, and uses
-only tables of its own schema `<name>`. `TestLayout` checks this.
+only tables of its own schema `<name>`. `TestLayout` checks this. A module can
+also be added from outside this repository; see
+[External modules](docs/external-modules.md).
 
 A minimal module with its own table has five files:
 
