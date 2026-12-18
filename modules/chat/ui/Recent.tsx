@@ -1,8 +1,8 @@
 import { Flexbox, Text } from '@lobehub/ui';
-import { Row, useT } from '@nuevos/ui';
+import { Row, useSignal, useT } from '@nuevos/ui';
 import { Hash, MoreHorizontal } from 'lucide-react';
 import { useState } from 'react';
-import useSWR from 'swr';
+import useSWR, { mutate } from 'swr';
 
 import { listConversations } from './api';
 import { PlainRow, WaitDot } from './bits';
@@ -12,7 +12,8 @@ import { SearchDialog } from './dialog';
 export default function Recent() {
   const t = useT('chat');
   const [open, setOpen] = useState(false);
-  const { data, error } = useSWR(['chat/conversations', 'recent'], () => listConversations({ page: 1, size: 8 }), { refreshInterval: 10_000 });
+  const { data, error } = useSWR(['chat/conversations', 'recent'], () => listConversations({ page: 1, size: 8 }));
+  useSignal('chat', () => void mutate((key) => Array.isArray(key) && key[0] === 'chat/conversations'));
   return (
     <Flexbox gap={1}>
       {error ? (

@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/MarioJames/nuevos/module"
 	"github.com/MarioJames/nuevos/modules/chat"
@@ -748,4 +749,86 @@ func TestStatusNotices(t *testing.T) {
 	if len(s) != 3 || s[2] != (settleCall{Tenant: "t", Subject: "ann", Key: key}) {
 		t.Fatalf("settled after delete: %+v", s)
 	}
+}
+
+// signalNote is a signal as the stream carries it.
+type signalNote struct {
+	Tenant  string `json:"t"`
+	Subject string `json:"s"`
+	Topic   string `json:"m"`
+}
+
+// listener holds one connection of the test database open to hear signals.
+type listener struct {
+	t    *testing.T
+	conn *pgxpool.Conn
+}
+
+func listen(t *testing.T, db *pgxpool.Pool) *listener {
+	t.Helper()
+	conn, err := db.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Release)
+	if _, err := conn.Exec(context.Background(), `LISTEN nuevos_signals`); err != nil {
+		t.Fatal(err)
+	}
+	return &listener{t: t, conn: conn}
+}
+
+func (l *listener) next() signalNote {
+	l.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	n, err := l.conn.Conn().WaitForNotification(ctx)
+	if err != nil {
+		l.t.Fatalf("no signal: %v", err)
+	}
+	var got signalNote
+	if err := json.Unmarshal([]byte(n.Payload), &got); err != nil {
+		l.t.Fatalf("signal %q: %v", n.Payload, err)
+	}
+	return got
+}
+
+func (l *listener) expect(topic, subject string) {
+	l.t.Helper()
+	if got, want := l.next(), (signalNote{Tenant: "t", Subject: subject, Topic: topic}); got != want {
+		l.t.Fatalf("signal %+v, want %+v", got, want)
+	}
+}
+
+func TestSignals(t *testing.T) {
+	e := newEnv(t)
+	l := listen(t, e.h.DB)
+
+	c := e.create("ann", `{"agent":"default","message":"one"}`)
+	l.expect("chat", "ann")
+
+	// Renaming signals the owner.
+	if code, b := e.do("ann", "PATCH", "/v1/chat/conversations/"+c.ID, `{"title":"Renamed"}`); code != 200 {
+		t.Fatalf("rename: %d %s", code, b)
+	}
+	l.expect("chat", "ann")
+
+	// A status fact for a known conversation signals its owner.
+	e.fact(module.RunStatus{RunID: c.RunID, Status: "running", Seq: 2})
+	l.expect("chat", "ann")
+
+	// An older fact changes only active_at, and still signals.
+	e.fact(module.RunStatus{RunID: c.RunID, Status: "completed", Seq: 1})
+	l.expect("chat", "ann")
+
+	// Switching the version signals too.
+	if code, b := e.do("ann", "PUT", "/v1/chat/conversations/"+c.ID+"/version", `{"run_id":"`+c.RunID+`"}`); code != 200 {
+		t.Fatalf("switch: %d %s", code, b)
+	}
+	l.expect("chat", "ann")
+
+	// Deleting signals the owner.
+	if code, b := e.do("ann", "DELETE", "/v1/chat/conversations/"+c.ID, ""); code != 204 {
+		t.Fatalf("delete: %d %s", code, b)
+	}
+	l.expect("chat", "ann")
 }

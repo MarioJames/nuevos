@@ -1,5 +1,5 @@
 import { ActionIcon, Alert, Badge, Button, createStaticStyles, cssVar, Empty, Flexbox, Icon, Popover, Skeleton, Text } from '@lobehub/ui';
-import { api, call, type Schemas, useLanguage, useT } from '@nuevos/ui';
+import { api, call, type Schemas, useLanguage, useSignal, useT } from '@nuevos/ui';
 import { Bell, CircleCheck, CircleX, Clock } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
@@ -35,9 +35,9 @@ export default function NoticesBell() {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const { data, error } = useSWR(KEY, () => call(api.GET('/v1/notices/items')), {
-    refreshInterval: () => (document.visibilityState === 'visible' ? 30_000 : 0),
     revalidateOnFocus: true,
   });
+  useSignal('notices', () => void mutate(KEY));
   const items = data?.items ?? [];
   const ago = (iso: string) => {
     const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);

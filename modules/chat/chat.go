@@ -18,7 +18,7 @@ func Open(ctx context.Context, d module.Deps) (module.Parts, error) {
 	if err := d.Migrate(ctx, store.Migrations); err != nil {
 		return module.Parts{}, err
 	}
-	s := &conversations.Service{DB: d.DB, Offers: d.Offers}
+	s := &conversations.Service{DB: d.DB, Offers: d.Offers, Signal: d.Signal}
 	s.Routes(d.API)
 	return module.Parts{Work: map[string]module.Work{
 		"runs.status": {Run: s.Status},

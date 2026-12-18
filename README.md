@@ -214,9 +214,40 @@ idempotent; for other tools the model is told the outcome is unknown.
 Streamed `delta` text reaches a client on any instance: the instance that works
 on a run sends it through PostgreSQL (`NOTIFY` on the channel `nuevos_runs`,
 about ten notes a second per streaming run), and every instance listens. The
-instances never connect to each other. Each instance keeps one connection
-that listens, here and for changes of the settings; it must reach PostgreSQL
-directly, not through a pooler in transaction mode such as PgBouncer.
+instances never connect to each other. Each instance keeps connections that
+listen, for this, for page updates (below) and for changes of the settings;
+they must reach PostgreSQL directly, not through a pooler in transaction mode
+such as PgBouncer.
+
+## Page updates
+
+Open pages learn about changes without asking again and again. A module that
+changes something of a person sends a signal in the same transaction
+(`NOTIFY` on the channel `nuevos_signals`, sent only when the transaction
+commits). Every instance listens and passes it to the pages of that person
+through `GET /v1/system/events`, a stream of server-sent events:
+
+```
+retry: 3000
+
+event: ready
+data: {}
+
+event: changed
+data: {"module":"notices"}
+```
+
+A signal says only which module changed; the page then reads it through the
+usual API, with the usual permissions. The stream ends when the instance stops
+listening, when its settings change, or when the page reads too slowly; the
+page connects again and, on `ready`, reads everything once, so nothing is
+lost for long. It needs a signed-in person: 401 without sign-in, 403 for the
+backend key. A comment line every 15 seconds keeps proxies from closing it.
+
+Each open page holds one of these streams. Browsers allow only six HTTP/1.1
+connections per site, so serve the site to browsers over HTTP/2 (any TLS proxy
+does; it may talk HTTP/1.1 to nuevos) and do not let the proxy buffer
+`text/event-stream` responses (nuevos sends `X-Accel-Buffering: no` for nginx).
 
 ## Web interface
 
@@ -276,6 +307,10 @@ A minimal module with its own table has five files:
 - `Config`: the module's configuration section, decoded strictly.
 - `Publish` and `Enqueue`: record a declared fact or background work in the
   same transaction as the change.
+- `Signal`: tell a person's open pages, in the same transaction as the
+  change, that something of this module changed for them, so that they read it
+  again (see Page updates). The web interface subscribes with
+  `useSignal('<name>', fn)` from `@nuevos/ui`.
 - `Secrets`: encrypt, read and delete values under the module's name.
 - `Offers`: offer a service or find another module's implementation through
   an interface, without importing the other module.

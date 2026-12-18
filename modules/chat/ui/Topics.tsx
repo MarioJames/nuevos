@@ -1,9 +1,9 @@
 import { Text } from '@lobehub/ui';
-import { Group, Mark, Row, Side, useT } from '@nuevos/ui';
+import { Group, Mark, Row, Side, useSignal, useT } from '@nuevos/ui';
 import { Hash, MessageSquarePlus, Search, SlidersHorizontal } from 'lucide-react';
 import { useState } from 'react';
 import { useLocation, useParams } from 'react-router';
-import useSWR from 'swr';
+import useSWR, { mutate } from 'swr';
 
 import { agentLetter, agentName, getConversation, listConversations, useAgent, type Conversation } from './api';
 import { PlainRow, WaitDot } from './bits';
@@ -32,6 +32,7 @@ export default function Topics() {
   const name = a ? agentName(a, fallback) : gone ? t('agent.gone') : agentId === 'default' ? fallback : '';
   const letter = a ? agentLetter(a, fallback) : name.slice(0, 1);
   const topics = useSWR(['chat/conversations', 'topics', agentId], () => listConversations({ agent: agentId, page: 1, size: 50 }));
+  useSignal('chat', () => void mutate((key) => Array.isArray(key) && key[0] === 'chat/conversations'));
   const groups = [t('group.today'), t('group.yesterday'), t('group.week'), t('group.earlier')];
   const rows = (items: Conversation[]) =>
     items.map((c) => (

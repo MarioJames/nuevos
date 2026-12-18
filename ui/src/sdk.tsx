@@ -53,4 +53,5 @@ export type Schemas = components['schemas'];
 export { Group, Mark, MARK_COLORS, Row, Side } from './frame';
 export { find, languages, setLanguage, text, useLanguage, useT } from './i18n';
 export { Action, DialogAction, ListPage, UploadAction, useCan } from './kit';
+export { useSignal } from './signals';
 export { MatchSlot, PanelSlot, Slot, type SlotProps } from './slots';

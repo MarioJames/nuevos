@@ -46,6 +46,16 @@ func scan(r pgx.CollectableRow) (c Conversation, err error) {
 type Service struct {
 	DB     *pgxpool.Pool
 	Offers *module.Offers
+	Signal func(ctx context.Context, tx pgx.Tx, tenant, subject string) error
+}
+
+// signal tells the open pages of a person that their conversations changed.
+// It does nothing when there is no one to tell.
+func (s *Service) signal(ctx context.Context, tx pgx.Tx, tenant, subject string) error {
+	if s.Signal == nil {
+		return nil
+	}
+	return s.Signal(ctx, tx, tenant, subject)
 }
 
 func (s *Service) runner() (module.Runner, bool) {
@@ -165,9 +175,11 @@ func (s *Service) create(ctx context.Context, me *server.Caller, in *createInput
 			me.Tenant, id, me.Subject, body.Agent, titleOf(body.Message), run); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO chat.versions (tenant, conversation_id, run_id) VALUES ($1, $2, $3)`,
-			me.Tenant, id, run)
-		return err
+		if _, err := tx.Exec(ctx, `INSERT INTO chat.versions (tenant, conversation_id, run_id) VALUES ($1, $2, $3)`,
+			me.Tenant, id, run); err != nil {
+			return err
+		}
+		return s.signal(ctx, tx, me.Tenant, me.Subject)
 	})
 	if err != nil {
 		return Conversation{}, err
@@ -189,11 +201,12 @@ func (s *Service) createVersion(ctx context.Context, me *server.Caller, in *crea
 		return Conversation{}, err
 	}
 	var current struct {
-		Agent string
-		RunID string
+		Agent     string
+		RunID     string
+		CreatedBy string
 	}
-	err := s.DB.QueryRow(ctx, `SELECT agent, run_id FROM chat.conversations WHERE tenant = $1 AND id = $2 AND ($3 = '' OR created_by = $3)`,
-		me.Tenant, in.ID, me.Subject).Scan(&current.Agent, &current.RunID)
+	err := s.DB.QueryRow(ctx, `SELECT agent, run_id, created_by FROM chat.conversations WHERE tenant = $1 AND id = $2 AND ($3 = '' OR created_by = $3)`,
+		me.Tenant, in.ID, me.Subject).Scan(&current.Agent, &current.RunID, &current.CreatedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Conversation{}, server.NotFound("conversation")
 	}
@@ -210,8 +223,13 @@ func (s *Service) createVersion(ctx context.Context, me *server.Caller, in *crea
 		return Conversation{}, err
 	}
 	run := "run_" + rand.Text()
-	if _, err := s.DB.Exec(ctx, `INSERT INTO chat.versions (tenant, conversation_id, run_id) VALUES ($1, $2, $3)`,
-		me.Tenant, in.ID, run); err != nil {
+	if err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO chat.versions (tenant, conversation_id, run_id) VALUES ($1, $2, $3)`,
+			me.Tenant, in.ID, run); err != nil {
+			return err
+		}
+		return s.signal(ctx, tx, me.Tenant, current.CreatedBy)
+	}); err != nil {
 		return Conversation{}, err
 	}
 	if err := runner.Start(ctx, me.Identity, run, request); err != nil {
@@ -228,22 +246,40 @@ func (s *Service) createVersion(ctx context.Context, me *server.Caller, in *crea
 
 // show makes one version the current one.
 func (s *Service) show(ctx context.Context, me *server.Caller, id, run string, active bool) (Conversation, error) {
-	tag, err := s.DB.Exec(ctx, `UPDATE chat.conversations c SET run_id = v.run_id, active_at = CASE WHEN $5 THEN now() ELSE active_at END
-		FROM chat.versions v
-		WHERE c.tenant = $1 AND c.id = $2 AND ($3 = '' OR c.created_by = $3)
-			AND v.tenant = c.tenant AND v.conversation_id = c.id AND v.run_id = $4`, me.Tenant, id, me.Subject, run, active)
+	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		var owner string
+		err := tx.QueryRow(ctx, `UPDATE chat.conversations c SET run_id = v.run_id, active_at = CASE WHEN $5 THEN now() ELSE active_at END
+			FROM chat.versions v
+			WHERE c.tenant = $1 AND c.id = $2 AND ($3 = '' OR c.created_by = $3)
+				AND v.tenant = c.tenant AND v.conversation_id = c.id AND v.run_id = $4
+			RETURNING c.created_by`, me.Tenant, id, me.Subject, run, active).Scan(&owner)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return server.NotFound("version")
+		}
+		if err != nil {
+			return err
+		}
+		return s.signal(ctx, tx, me.Tenant, owner)
+	})
 	if err != nil {
 		return Conversation{}, err
-	}
-	if tag.RowsAffected() == 0 {
-		return Conversation{}, server.NotFound("version")
 	}
 	return s.get(ctx, me, id)
 }
 
 func (s *Service) rename(ctx context.Context, me *server.Caller, in *renameInput) (Conversation, error) {
-	if _, err := s.DB.Exec(ctx, `UPDATE chat.conversations SET title = $4 WHERE tenant = $1 AND id = $2 AND ($3 = '' OR created_by = $3)`,
-		me.Tenant, in.ID, me.Subject, in.Body.Title); err != nil {
+	if err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		var owner string
+		err := tx.QueryRow(ctx, `UPDATE chat.conversations SET title = $4 WHERE tenant = $1 AND id = $2 AND ($3 = '' OR created_by = $3)
+			RETURNING created_by`, me.Tenant, in.ID, me.Subject, in.Body.Title).Scan(&owner)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return s.signal(ctx, tx, me.Tenant, owner)
+	}); err != nil {
 		return Conversation{}, err
 	}
 	return s.get(ctx, me, in.ID)
@@ -279,6 +315,9 @@ func (s *Service) remove(ctx context.Context, me *server.Caller, id string) erro
 		if tag.RowsAffected() == 0 {
 			return server.NotFound("conversation")
 		}
+		if err := s.signal(ctx, tx, me.Tenant, subject); err != nil {
+			return err
+		}
 		if n, ok := s.notices(); ok {
 			return n.Settle(ctx, tx, me.Tenant, subject, "chat/"+id)
 		}
@@ -312,7 +351,13 @@ func (s *Service) Status(ctx context.Context, t module.Task) (module.Save, error
 		if _, err := tx.Exec(ctx, `UPDATE chat.conversations SET active_at = now() WHERE tenant = $1 AND run_id = $2`, t.Tenant, fact.RunID); err != nil {
 			return err
 		}
-		if !known || tag.RowsAffected() == 0 {
+		if !known {
+			return nil
+		}
+		if err := s.signal(ctx, tx, t.Tenant, subject); err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
 			return nil // an older fact does not overwrite a newer one
 		}
 		n, ok := s.notices()

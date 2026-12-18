@@ -32,7 +32,17 @@ type Items struct {
 }
 
 type Service struct {
-	DB *pgxpool.Pool
+	DB     *pgxpool.Pool
+	Signal func(ctx context.Context, tx pgx.Tx, tenant, subject string) error
+}
+
+// signal tells the open pages of a person that their notices changed. It does
+// nothing when there is no one to tell.
+func (s *Service) signal(ctx context.Context, tx pgx.Tx, tenant, subject string) error {
+	if s.Signal == nil {
+		return nil
+	}
+	return s.Signal(ctx, tx, tenant, subject)
 }
 
 // Notify stores a notice. A new notice for the same key replaces the old one
@@ -51,18 +61,26 @@ func (s *Service) Notify(ctx context.Context, tx pgx.Tx, tenant string, n module
 	if runes := []rune(title); len(runes) > 200 {
 		title = string(runes[:200])
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO notices.notices (tenant, subject, key, kind, title, href)
+	if _, err := tx.Exec(ctx, `INSERT INTO notices.notices (tenant, subject, key, kind, title, href)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (tenant, subject, key) DO UPDATE SET kind = EXCLUDED.kind, title = EXCLUDED.title,
 			href = EXCLUDED.href, created_at = now(), read_at = NULL`,
-		tenant, n.Subject, n.Key, n.Kind, title, n.Href)
-	return err
+		tenant, n.Subject, n.Key, n.Kind, title, n.Href); err != nil {
+		return err
+	}
+	return s.signal(ctx, tx, tenant, n.Subject)
 }
 
 // Settle removes a notice that nobody needs any more.
 func (s *Service) Settle(ctx context.Context, tx pgx.Tx, tenant, subject, key string) error {
-	_, err := tx.Exec(ctx, `DELETE FROM notices.notices WHERE tenant = $1 AND subject = $2 AND key = $3`, tenant, subject, key)
-	return err
+	tag, err := tx.Exec(ctx, `DELETE FROM notices.notices WHERE tenant = $1 AND subject = $2 AND key = $3`, tenant, subject, key)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil
+	}
+	return s.signal(ctx, tx, tenant, subject)
 }
 
 // Cleanup removes notices older than 30 days.
@@ -93,26 +111,39 @@ func (s *Service) list(ctx context.Context, tenant, subject string) (Items, erro
 
 // read marks notices as read: the keys given, or all of them when keys is nil.
 func (s *Service) read(ctx context.Context, me *server.Caller, keys []string) error {
-	if keys == nil {
-		_, err := s.DB.Exec(ctx, `UPDATE notices.notices SET read_at = now()
-			WHERE tenant = $1 AND `+ownedBy+` AND read_at IS NULL`, me.Tenant, me.Subject)
-		return err
-	}
-	for _, k := range keys {
-		if k == "" {
-			return server.Invalid("keys must not contain an empty key")
+	if keys != nil {
+		for _, k := range keys {
+			if k == "" {
+				return server.Invalid("keys must not contain an empty key")
+			}
+		}
+		if len(keys) == 0 {
+			return nil
 		}
 	}
-	if len(keys) == 0 {
-		return nil
-	}
-	_, err := s.DB.Exec(ctx, `UPDATE notices.notices SET read_at = now()
-		WHERE tenant = $1 AND `+ownedBy+` AND key = ANY($3)`, me.Tenant, me.Subject, keys)
-	return err
+	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		var err error
+		if keys == nil {
+			_, err = tx.Exec(ctx, `UPDATE notices.notices SET read_at = now()
+				WHERE tenant = $1 AND `+ownedBy+` AND read_at IS NULL`, me.Tenant, me.Subject)
+		} else {
+			_, err = tx.Exec(ctx, `UPDATE notices.notices SET read_at = now()
+				WHERE tenant = $1 AND `+ownedBy+` AND key = ANY($3)`, me.Tenant, me.Subject, keys)
+		}
+		if err != nil {
+			return err
+		}
+		return s.signal(ctx, tx, me.Tenant, me.Subject)
+	})
 }
 
 func (s *Service) removeRead(ctx context.Context, me *server.Caller) error {
-	_, err := s.DB.Exec(ctx, `DELETE FROM notices.notices
-		WHERE tenant = $1 AND `+ownedBy+` AND read_at IS NOT NULL`, me.Tenant, me.Subject)
-	return err
+	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM notices.notices
+			WHERE tenant = $1 AND `+ownedBy+` AND read_at IS NOT NULL`, me.Tenant, me.Subject)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		return s.signal(ctx, tx, me.Tenant, me.Subject)
+	})
 }

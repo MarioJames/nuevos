@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/MarioJames/nuevos/module"
 	"github.com/MarioJames/nuevos/modules/notices"
@@ -282,4 +283,87 @@ func TestCleanupRemovesOldNotices(t *testing.T) {
 	if len(got.Items) != 1 || got.Items[0].Key != "chat/fresh" {
 		t.Fatalf("after cleanup: %+v", got)
 	}
+}
+
+// signalNote is a signal as the stream carries it.
+type signalNote struct {
+	Tenant  string `json:"t"`
+	Subject string `json:"s"`
+	Topic   string `json:"m"`
+}
+
+// listener holds one connection of the test database open to hear signals.
+type listener struct {
+	t    *testing.T
+	conn *pgxpool.Conn
+}
+
+func listen(t *testing.T, db *pgxpool.Pool) *listener {
+	t.Helper()
+	conn, err := db.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Release)
+	if _, err := conn.Exec(context.Background(), `LISTEN nuevos_signals`); err != nil {
+		t.Fatal(err)
+	}
+	return &listener{t: t, conn: conn}
+}
+
+func (l *listener) next() signalNote {
+	l.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	n, err := l.conn.Conn().WaitForNotification(ctx)
+	if err != nil {
+		l.t.Fatalf("no signal: %v", err)
+	}
+	var got signalNote
+	if err := json.Unmarshal([]byte(n.Payload), &got); err != nil {
+		l.t.Fatalf("signal %q: %v", n.Payload, err)
+	}
+	return got
+}
+
+func (l *listener) expect(topic, subject string) {
+	l.t.Helper()
+	if got, want := l.next(), (signalNote{Tenant: "t", Subject: subject, Topic: topic}); got != want {
+		l.t.Fatalf("signal %+v, want %+v", got, want)
+	}
+}
+
+// none checks that no signal arrives shortly.
+func (l *listener) none() {
+	l.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if n, err := l.conn.Conn().WaitForNotification(ctx); err == nil {
+		l.t.Fatalf("unexpected signal %q", n.Payload)
+	}
+}
+
+func TestSignals(t *testing.T) {
+	e := newEnv(t)
+	l := listen(t, e.h.DB)
+
+	// A new notice tells the pages of the person.
+	e.mustNotify(module.Notice{Subject: "ann", Key: "chat/c_1", Kind: "done", Title: "Chat", Href: "/chat/c_1"})
+	l.expect("notices", "ann")
+
+	// Settling a notice that is not there changes nothing.
+	e.settle("ann", "chat/missing")
+	l.none()
+
+	// Settling one that is there changes the list.
+	e.settle("ann", "chat/c_1")
+	l.expect("notices", "ann")
+
+	// Marking read updates the unread count in other tabs of the person.
+	e.mustNotify(module.Notice{Subject: "ann", Key: "chat/c_2", Kind: "done", Title: "Chat", Href: "/chat/c_2"})
+	l.expect("notices", "ann")
+	if code, b := e.do("ann", "PUT", "/v1/notices/read", `{"keys":["chat/c_2"]}`); code != 204 {
+		t.Fatalf("read: %d %s", code, b)
+	}
+	l.expect("notices", "ann")
 }

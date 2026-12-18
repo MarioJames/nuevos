@@ -39,7 +39,11 @@ type Deps struct {
 	Migrate func(context.Context, fs.FS) error // migrations/*.sql of the module
 	Publish Publish                            // a fact, for whoever receives it
 	Enqueue Publish                            // work of the module itself, named in Parts.Work
-	Secrets Secrets                            // the module's own; tenant "" holds those of its section
+	// Signal tells the open pages of a person that something of this module has
+	// changed for them, once tx commits, so that they read it again. It carries
+	// no data; pages learn it under the module's name.
+	Signal  func(ctx context.Context, tx pgx.Tx, tenant, subject string) error
+	Secrets Secrets // the module's own; tenant "" holds those of its section
 	Offers  *Offers
 	// Networks may be reached although they are not public (platform.allow_networks).
 	Networks []netip.Prefix

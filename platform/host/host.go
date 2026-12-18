@@ -23,16 +23,18 @@ import (
 	"github.com/MarioJames/nuevos/platform/queue"
 	"github.com/MarioJames/nuevos/platform/secrets"
 	"github.com/MarioJames/nuevos/platform/settings"
+	"github.com/MarioJames/nuevos/platform/signals"
 	"github.com/MarioJames/nuevos/server"
 )
 
 type Host struct {
-	DB     *pgxpool.Pool
-	Server *server.Server
-	Queue  *queue.Queue
-	Names  []string // open modules
-	Tools  map[string]module.Toolset
-	Offers *module.Offers
+	DB      *pgxpool.Pool
+	Server  *server.Server
+	Queue   *queue.Queue
+	Signals *signals.Hub
+	Names   []string // open modules
+	Tools   map[string]module.Toolset
+	Offers  *module.Offers
 	// Networks may be reached although they are not public; set it before Open.
 	Networks []netip.Prefix
 	// URL is the address under which people reach this deployment; set it before Open.
@@ -55,7 +57,7 @@ func New(ctx context.Context, databaseURL string, auth ...server.Authenticator) 
 		pool.Close()
 		return nil, err
 	}
-	return &Host{vault: vault, DB: pool, Server: server.New("nuevos", auth...), Queue: queue.New(pool), Names: []string{}, Tools: map[string]module.Toolset{}, Offers: &module.Offers{}}, nil
+	return &Host{vault: vault, DB: pool, Server: server.New("nuevos", auth...), Queue: queue.New(pool), Signals: signals.New(pool), Names: []string{}, Tools: map[string]module.Toolset{}, Offers: &module.Offers{}}, nil
 }
 
 // Secrets are those of a section that is not a module, such as "runs".
@@ -73,6 +75,9 @@ func (h *Host) Open(ctx context.Context, m module.Definition, config []byte) err
 		},
 		Enqueue: func(ctx context.Context, tx pgx.Tx, name, tenant string, data any) error {
 			return h.Queue.Add(ctx, tx, m.Name, name, tenant, data)
+		},
+		Signal: func(ctx context.Context, tx pgx.Tx, tenant, subject string) error {
+			return signals.Send(ctx, tx, tenant, subject, m.Name)
 		},
 	})
 	if err != nil {
@@ -106,6 +111,11 @@ func (h *Host) Start(ctx context.Context, work bool) (http.Handler, error) {
 	h.Server.Apps, _ = module.Find[server.Apps](h.Offers)
 	h.Server.Tokens, _ = module.Find[server.Tokens](h.Offers)
 	h.Server.Me(h.Names)
+	h.Server.Mux().Handle("GET /v1/system/events", h.Signals.Handler(h.Server.Who))
+	// Close ends the streams of this build, so that pages connect to the next one.
+	listen, stop := context.WithCancel(ctx)
+	h.close = append(h.close, stop)
+	go h.Signals.Run(listen)
 	return h.Server.Handler(), nil
 }
 
