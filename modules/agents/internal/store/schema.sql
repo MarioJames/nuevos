@@ -15,5 +15,6 @@ CREATE TABLE agents.agents (
   updated_at timestamptz NOT NULL DEFAULT now(),
   plugins text[],
   collections text[], -- NULL: every knowledge base; an array: only these
+  external jsonb, -- how it runs on a person's computer; NULL: on nuevos
   PRIMARY KEY (tenant, id)
 );

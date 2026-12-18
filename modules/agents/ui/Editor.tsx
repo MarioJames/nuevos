@@ -1,17 +1,28 @@
-import { ActionIcon, Alert, Button, Flexbox, Input, Result, Select, Switch, Text, TextArea, toast } from '@lobehub/ui';
+import { ActionIcon, Alert, Button, Flexbox, Input, RadioGroup, Result, Select, Switch, Text, TextArea, toast } from '@lobehub/ui';
 import { PageHeader, PageLoading } from '@lobehub/ui/dashboard';
 import { Action, ApiError, api, call, find, get, MARK_COLORS, Mark, text, useCan, useT, type Schemas } from '@nuevos/ui';
 import { Plus, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
-import { useNavigate, useParams } from 'react-router';
+import { Link, useNavigate, useParams } from 'react-router';
 import useSWR, { mutate } from 'swr';
 
+import { modelsForProgram } from './external';
+
 type Agent = Schemas['AgentsAgent'];
+type Device = Schemas['DevicesDevice'];
+type External = NonNullable<Agent['external']>;
 
 interface Options {
-  models: { images: boolean; name: string }[];
+  models: { images: boolean; name: string; protocol?: string }[];
   toolsets: string[];
 }
+
+const programs = [
+  { label: 'Claude Code', value: 'claude-code' },
+  { label: 'Codex', value: 'codex' },
+  { label: 'OpenCode', value: 'opencode' },
+  { label: 'Antigravity', value: 'antigravity' },
+];
 
 interface Plugin {
   enabled: boolean;
@@ -55,6 +66,13 @@ function Form({ agent }: { agent?: Agent }) {
   const [allCollections, setAllCollections] = useState((agent?.collections ?? null) === null);
   const [collections, setCollections] = useState<string[]>(agent?.collections ?? []);
   const [questions, setQuestions] = useState<string[]>(agent?.questions?.length ? [...agent.questions] : readOnly ? [] : ['']);
+  // The external setting is kept while the person looks at the other mode.
+  const [mode, setMode] = useState<'device' | 'server'>(agent?.external ? 'device' : 'server');
+  const [external, setExternal] = useState<External>(agent?.external ?? { auth: 'subscription', device: '', dir: '', program: 'claude-code' });
+  const canReadDevices = useCan('devices:read');
+  const devices = useSWR(mode === 'device' && canReadDevices ? '/v1/devices/items' : null, () => call(api.GET('/v1/devices/items')), { shouldRetryOnError: false });
+  const deviceItems: Device[] = devices.data?.items ?? [];
+  const patchExternal = (patch: Partial<External>) => setExternal((e) => ({ ...e, ...patch }));
 
   const onToolsets = toolsetsOn ?? (isNew || fixed ? toolsets : []);
   const all = pluginList.data?.items ?? [];
@@ -91,6 +109,13 @@ function Form({ agent }: { agent?: Agent }) {
     if (characters(description.trim()) > 200) next.description = t('error.description.too_long', { count: 200 });
     if (characters(instructions) > 20000) next.instructions = t('error.instructions.too_long', { count: 20000 });
     if (questions.map((q) => q.trim()).filter(Boolean).some((q) => characters(q) > 100)) next.questions = t('error.question.too_long', { count: 100 });
+    if (mode === 'device') {
+      if (!external.device) next.externalDevice = t('error.external.device');
+      const dir = external.dir.trim();
+      if (!dir) next.externalDir = t('error.external.dir');
+      else if (!dir.startsWith('/') && !dir.startsWith('~')) next.externalDir = t('error.external.dir.path');
+      if (external.auth === 'api' && !(external.model ?? '').trim()) next.externalModel = t('error.external.model');
+    }
     setErrors(next);
     return !Object.values(next).some(Boolean);
   };
@@ -107,6 +132,15 @@ function Form({ agent }: { agent?: Agent }) {
             collections: allCollections ? null : collections,
             color,
             description: description.trim(),
+            external: mode === 'device'
+              ? {
+                  auth: external.auth,
+                  device: external.device,
+                  dir: external.dir.trim(),
+                  ...(external.auth === 'api' ? { model: (external.model ?? '').trim() } : {}),
+                  program: external.program,
+                }
+              : undefined,
             instructions,
             model,
             name: name.trim(),
@@ -132,6 +166,26 @@ function Form({ agent }: { agent?: Agent }) {
     ...models.map((m) => ({ label: m.name, value: m.name })),
     ...(model && !models.some((m) => m.name === model) ? [{ label: model, value: model }] : []),
   ];
+
+  const externalModels = modelsForProgram(models, external.program);
+  const externalModelChoices = [
+    ...externalModels.map((m) => ({ label: m.name, value: m.name })),
+    ...(external.model && !externalModels.some((m) => m.name === external.model) ? [{ label: external.model, value: external.model }] : []),
+  ];
+  const systemLabel = (os: string) =>
+    os === 'linux' ? t('external.system.linux') : os === 'darwin' ? t('external.system.macos') : os === 'windows' ? t('external.system.windows') : os;
+  const deviceOptions = deviceItems.map((d) => ({
+    label: `${d.name} · ${systemLabel(d.os)} · ${d.online ? t('external.device.online') : t('external.device.offline')}`,
+    value: d.id,
+  }));
+  // A program keeps a model only if it can speak to it.
+  const onProgram = (program: string) => {
+    setExternal((e) => {
+      const auth = program === 'antigravity' && e.auth === 'api' ? 'subscription' : e.auth;
+      const keep = auth === 'api' && modelsForProgram(models, program).some((m) => m.name === e.model);
+      return { ...e, auth, model: keep ? e.model : '', program };
+    });
+  };
 
   const ability = (value: string, label: string, hint: string | undefined, on: boolean, set: (v: string[]) => void, current: string[]) => (
     <Flexbox align="center" gap={16} horizontal justify="space-between" key={value}>
@@ -229,37 +283,142 @@ function Form({ agent }: { agent?: Agent }) {
           {errors.description && <Text type="danger">{errors.description}</Text>}
         </Flexbox>
 
-        <Flexbox gap={4}>
-          <TextArea
-            autoSize={{ maxRows: 12, minRows: 6 }}
+        {!fixed && (
+          <Flexbox gap={12}>
+            <Text weight={500}>{t('external.title')}</Text>
+            <RadioGroup
+              disabled={readOnly}
+              onChange={(value) => setMode(value as 'device' | 'server')}
+              options={[
+                { label: t('external.mode.server'), value: 'server' },
+                { label: t('external.mode.device'), value: 'device' },
+              ]}
+              value={mode}
+            />
+            {mode === 'device' && (
+              <Flexbox gap={12}>
+                <Select
+                  disabled={readOnly}
+                  label={t('external.program')}
+                  onChange={(value) => onProgram(value as string)}
+                  options={programs}
+                  value={external.program}
+                />
+                {devices.error ? (
+                  <Text type="danger">{t('external.device.failed')}</Text>
+                ) : deviceItems.length === 0 ? (
+                  <Text type="secondary">
+                    {t('external.device.none')} <Link to="/settings/devices">{t('external.device.pair')}</Link>
+                  </Text>
+                ) : (
+                  <Select
+                    disabled={readOnly}
+                    label={t('external.device')}
+                    onChange={(value) => {
+                      patchExternal({ device: value as string });
+                      clear('externalDevice');
+                    }}
+                    options={deviceOptions}
+                    placeholder={t('external.device.choose')}
+                    value={external.device || undefined}
+                  />
+                )}
+                {errors.externalDevice && <Text type="danger">{errors.externalDevice}</Text>}
+
+                <Flexbox gap={4}>
+                  <Input
+                    disabled={readOnly}
+                    label={t('external.dir')}
+                    onChange={(e) => {
+                      patchExternal({ dir: e.target.value });
+                      clear('externalDir');
+                    }}
+                    placeholder={t('external.dir.example')}
+                    value={external.dir}
+                  />
+                  {errors.externalDir && <Text type="danger">{errors.externalDir}</Text>}
+                </Flexbox>
+
+                <RadioGroup
+                  disabled={readOnly}
+                  label={t('external.account')}
+                  onChange={(value) => {
+                    patchExternal({ auth: value as string });
+                    clear('externalModel');
+                  }}
+                  options={[
+                    { label: t('external.account.subscription'), value: 'subscription' },
+                    {
+                      description: external.program === 'antigravity' ? t('external.account.antigravity') : undefined,
+                      disabled: external.program === 'antigravity',
+                      label: t('external.account.api'),
+                      value: 'api',
+                    },
+                  ]}
+                  value={external.auth}
+                />
+
+                {external.auth === 'api' && (
+                  <Flexbox gap={4}>
+                    <Select
+                      disabled={readOnly}
+                      label={t('external.model')}
+                      onChange={(value) => {
+                        patchExternal({ model: value as string });
+                        clear('externalModel');
+                      }}
+                      options={externalModelChoices}
+                      placeholder={t('external.model.choose')}
+                      value={external.model || undefined}
+                    />
+                    {errors.externalModel && <Text type="danger">{errors.externalModel}</Text>}
+                  </Flexbox>
+                )}
+
+                <Text type="secondary">
+                  {t('external.note')}
+                  {external.program === 'antigravity' && t('external.note.antigravity')}
+                </Text>
+              </Flexbox>
+            )}
+          </Flexbox>
+        )}
+
+        {mode === 'server' && (
+          <Flexbox gap={4}>
+            <TextArea
+              autoSize={{ maxRows: 12, minRows: 6 }}
+              disabled={readOnly}
+              label={t('instructions')}
+              onChange={(e) => {
+                setInstructions(e.target.value);
+                clear('instructions');
+              }}
+              placeholder={t('instructions.example')}
+              value={instructions}
+            />
+            {errors.instructions && <Text type="danger">{errors.instructions}</Text>}
+          </Flexbox>
+        )}
+
+        {mode === 'server' && (
+          <Select
             disabled={readOnly}
-            label={t('instructions')}
-            onChange={(e) => {
-              setInstructions(e.target.value);
-              clear('instructions');
-            }}
-            placeholder={t('instructions.example')}
-            value={instructions}
+            label={t('model')}
+            onChange={(v) => setModel(v === '__default__' ? '' : (v as string))}
+            options={modelChoices}
+            value={model === '' ? '__default__' : model}
           />
-          {errors.instructions && <Text type="danger">{errors.instructions}</Text>}
-        </Flexbox>
+        )}
 
-        <Select
-          disabled={readOnly}
-          label={t('model')}
-          onChange={(v) => setModel(v === '__default__' ? '' : (v as string))}
-          options={modelChoices}
-          value={model === '' ? '__default__' : model}
-        />
-
-        {toolsets.length > 0 && (
+        {mode === 'server' && toolsets.length > 0 && (
           <Flexbox gap={12}>
             <Text weight={500}>{t('abilities')}</Text>
             {toolsets.map((value) => ability(value, toolTitle(value), toolDescription(value), onToolsets.includes(value), setToolsetsOn, onToolsets))}
           </Flexbox>
         )}
 
-        {onToolsets.includes('plugins') && (
+        {mode === 'server' && onToolsets.includes('plugins') && (
           <Flexbox gap={12}>
             <Text weight={500}>{t('plugins')}</Text>
             <Flexbox align="center" gap={16} horizontal justify="space-between">
@@ -284,7 +443,7 @@ function Form({ agent }: { agent?: Agent }) {
           </Flexbox>
         )}
 
-        {onToolsets.includes('knowledge') && canReadKnowledge && !knowledgeOff && (
+        {mode === 'server' && onToolsets.includes('knowledge') && canReadKnowledge && !knowledgeOff && (
           <Flexbox gap={12}>
             <Text weight={500}>{t('collections')}</Text>
             <Flexbox align="center" gap={16} horizontal justify="space-between">

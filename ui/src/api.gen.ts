@@ -671,6 +671,7 @@ export interface components {
             created_at: string;
             created_by: string;
             description: string;
+            external?: components["schemas"]["AgentsExternal"];
             id: string;
             instructions: string;
             model: string;
@@ -684,12 +685,25 @@ export interface components {
             collections?: string[] | null;
             color: string;
             description: string;
+            external?: components["schemas"]["AgentsExternal"];
             instructions: string;
             model: string;
             name: string;
             plugins: string[] | null;
             questions: string[] | null;
             toolsets: string[] | null;
+        };
+        AgentsExternal: {
+            /** @description subscription or api */
+            auth: string;
+            /** @description a paired computer of the creator */
+            device: string;
+            /** @description absolute or starting with ~ */
+            dir: string;
+            /** @description a model of runs, with auth api only */
+            model?: string;
+            /** @description claude-code, codex, opencode or antigravity */
+            program: string;
         };
         AllowPermissionsBody: {
             /** @description exactly what the plugin asks for, as the person saw it */

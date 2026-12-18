@@ -732,3 +732,193 @@ func TestKnowledgeGrants(t *testing.T) {
 		}
 	}
 }
+
+func externalOf(program, auth, model string) map[string]any {
+	return map[string]any{"program": program, "device": " d_1 ", "dir": " ~/code ", "auth": auth, "model": model}
+}
+
+func hasAgent(l server.List[Agent], id string) bool {
+	for _, a := range l.Items {
+		if a.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func TestExternalAgents(t *testing.T) {
+	base, svc, runner := startService(t)
+	ctx := context.Background()
+	ann := server.Identity{Tenant: "t", Subject: "ann"}
+
+	// A normal agent of ann is shared with the company, as before.
+	if code, raw := do(t, base, "PUT", "/v1/agents/items/a_normal", "ann", bodyOf(t, validBody("Normal"))); code != 200 {
+		t.Fatalf("normal: %d %s", code, raw)
+	}
+
+	// Create an external agent. Its model and toolsets stay stored but are not checked.
+	checked := runner.checked()
+	body := validBody("On my computer")
+	body["external"] = externalOf("claude-code", "subscription", "")
+	code, raw := do(t, base, "PUT", "/v1/agents/items/a_ext", "ann", bodyOf(t, body))
+	if code != 200 {
+		t.Fatalf("create external: %d %s", code, raw)
+	}
+	a := decodeAgent(t, raw)
+	if a.External == nil || a.External.Program != "claude-code" || a.External.Device != "d_1" || a.External.Dir != "~/code" || a.External.Auth != "subscription" || a.External.Model != "" {
+		t.Fatalf("external: %+v", a.External)
+	}
+	if a.Model != "m1" || len(a.Toolsets) != 2 || len(a.Plugins) != 1 {
+		t.Fatalf("external agent lost its other values: %+v", a)
+	}
+	if after := runner.checked(); after != checked {
+		t.Errorf("an external agent was checked as a model run: %s", after)
+	}
+	if !strings.Contains(raw, `"external":{"program":"claude-code","device":"d_1","dir":"~/code","auth":"subscription"}`) {
+		t.Errorf("external JSON: %s", raw)
+	}
+
+	// The run configuration is only the external setting.
+	offer, err := svc.Agent(ctx, ann, "a_ext")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var o map[string]json.RawMessage
+	if err := json.Unmarshal(offer, &o); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := o["model"]; ok {
+		t.Errorf("external offer has a model: %s", offer)
+	}
+	if _, ok := o["system"]; ok {
+		t.Errorf("external offer has a system: %s", offer)
+	}
+	if _, ok := o["toolsets"]; ok {
+		t.Errorf("external offer has toolsets: %s", offer)
+	}
+	if string(o["external"]) != `{"program":"claude-code","device":"d_1","dir":"~/code","auth":"subscription"}` {
+		t.Errorf("external offer: %s", offer)
+	}
+
+	// Nobody else may read or use it, not a colleague, not an owner, not a backend.
+	for _, subject := range []string{"bob", "boss", ""} {
+		if code, raw := do(t, base, "GET", "/v1/agents/items/a_ext", subject, ""); code != 404 {
+			t.Errorf("%q get external: %d %s, want 404", subject, code, raw)
+		}
+		if _, err := svc.Agent(ctx, server.Identity{Tenant: "t", Subject: subject}, "a_ext"); err == nil {
+			t.Errorf("%q used external: no error", subject)
+		} else if e, ok := err.(*server.Error); !ok || e.Status != 404 {
+			t.Errorf("%q used external: %v", subject, err)
+		}
+		l, _ := list(t, base, subject, "/v1/agents/items")
+		if hasAgent(l, "a_ext") {
+			t.Errorf("%q sees external in the list", subject)
+		}
+		if !hasAgent(l, "a_normal") && subject == "bob" {
+			t.Errorf("%q does not see the normal agent", subject)
+		}
+	}
+	if l, _ := list(t, base, "ann", "/v1/agents/items"); !hasAgent(l, "a_ext") || !hasAgent(l, "a_normal") {
+		t.Errorf("ann list: %+v", l)
+	}
+	if code, raw := do(t, base, "GET", "/v1/agents/items/a_normal", "bob", ""); code != 200 {
+		t.Errorf("bob reads normal: %d %s", code, raw)
+	}
+
+	// Nobody else may change it either, also not an owner.
+	changed := validBody("Changed")
+	changed["external"] = externalOf("codex", "subscription", "")
+	for _, subject := range []string{"bob", "boss"} {
+		if code, raw := do(t, base, "PUT", "/v1/agents/items/a_ext", subject, bodyOf(t, changed)); code != 404 {
+			t.Errorf("%q changed external: %d %s, want 404", subject, code, raw)
+		}
+	}
+	// Nor may an owner turn somebody else's agent into an external one.
+	if code, raw := do(t, base, "PUT", "/v1/agents/items/a_normal", "boss", bodyOf(t, changed)); code != 404 {
+		t.Errorf("boss made an external agent: %d %s, want 404", code, raw)
+	}
+
+	// The creator changes it, and clearing external brings the normal fields back.
+	changed["external"] = externalOf("opencode", "api", " m1 ")
+	if code, raw := do(t, base, "PUT", "/v1/agents/items/a_ext", "ann", bodyOf(t, changed)); code != 200 {
+		t.Fatalf("creator changed: %d %s", code, raw)
+	} else if a = decodeAgent(t, raw); a.External == nil || a.External.Program != "opencode" || a.External.Auth != "api" || a.External.Model != "m1" {
+		t.Fatalf("changed external: %+v", a.External)
+	}
+	changed["external"] = nil
+	if code, raw := do(t, base, "PUT", "/v1/agents/items/a_ext", "ann", bodyOf(t, changed)); code != 200 {
+		t.Fatalf("clear external: %d %s", code, raw)
+	} else if a = decodeAgent(t, raw); a.External != nil || a.Model != "m1" || len(a.Toolsets) != 2 {
+		t.Fatalf("cleared external: %+v", a)
+	}
+	if code, raw := do(t, base, "GET", "/v1/agents/items/a_ext", "bob", ""); code != 200 {
+		t.Errorf("bob reads cleared agent: %d %s", code, raw)
+	}
+
+	// A backend without a person cannot make one.
+	backend := validBody("Backend")
+	backend["external"] = externalOf("codex", "subscription", "")
+	if code, raw := do(t, base, "PUT", "/v1/agents/items/a_backend", "", bodyOf(t, backend)); code != 400 {
+		t.Errorf("backend external: %d %s, want 400", code, raw)
+	}
+	// A backend acting for a person can.
+	req, _ := http.NewRequest("PUT", base+"/v1/agents/items/a_acted", strings.NewReader(bodyOf(t, backend)))
+	req.Header.Set("Authorization", "Bearer key")
+	req.Header.Set("X-Tenant-ID", "t")
+	req.Header.Set("X-Subject-ID", "bob")
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Errorf("backend for bob: %d %s", res.StatusCode, b)
+	} else if a = decodeAgent(t, string(b)); a.CreatedBy != "bob" || a.External == nil {
+		t.Errorf("backend for bob made: %+v", a)
+	}
+
+	// Every shape is checked.
+	valid := []map[string]any{
+		externalOf("claude-code", "subscription", ""),
+		externalOf("codex", "subscription", ""),
+		externalOf("opencode", "subscription", ""),
+		externalOf("antigravity", "subscription", ""),
+		externalOf("claude-code", "api", "m1"),
+		externalOf("codex", "api", "m1"),
+		externalOf("opencode", "api", "m1"),
+	}
+	for i, e := range valid {
+		b := validBody("Good")
+		b["external"] = e
+		if code, raw := do(t, base, "PUT", fmt.Sprintf("/v1/agents/items/a_good%d", i), "ann", bodyOf(t, b)); code != 200 {
+			t.Errorf("valid %v: %d %s", e, code, raw)
+		}
+	}
+	bad := []struct {
+		name string
+		mut  func(map[string]any)
+	}{
+		{"unknown program", func(e map[string]any) { e["program"] = "vim" }},
+		{"empty device", func(e map[string]any) { e["device"] = "  " }},
+		{"empty dir", func(e map[string]any) { e["dir"] = "" }},
+		{"relative dir", func(e map[string]any) { e["dir"] = "code/project" }},
+		{"unknown auth", func(e map[string]any) { e["auth"] = "token" }},
+		{"antigravity with api", func(e map[string]any) { e["program"] = "antigravity"; e["auth"] = "api"; e["model"] = "m1" }},
+		{"api without model", func(e map[string]any) { e["auth"] = "api"; e["model"] = " " }},
+		{"subscription with model", func(e map[string]any) { e["auth"] = "subscription"; e["model"] = "m1" }},
+	}
+	for _, c := range bad {
+		e := externalOf("claude-code", "subscription", "")
+		c.mut(e)
+		b := validBody("Bad")
+		b["external"] = e
+		if code, raw := do(t, base, "PUT", "/v1/agents/items/a_badext", "ann", bodyOf(t, b)); code != 400 {
+			t.Errorf("%s: %d %s, want 400", c.name, code, raw)
+		}
+	}
+	if code, _ := do(t, base, "GET", "/v1/agents/items/a_badext", "ann", ""); code != 404 {
+		t.Errorf("refused external was stored: %d", code)
+	}
+}

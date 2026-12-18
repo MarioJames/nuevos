@@ -26,6 +26,9 @@
           "description": {
             "type": "string"
           },
+          "external": {
+            "$ref": "#/components/schemas/AgentsExternal"
+          },
           "id": {
             "type": "string"
           },
@@ -100,6 +103,9 @@
             "maxLength": 200,
             "type": "string"
           },
+          "external": {
+            "$ref": "#/components/schemas/AgentsExternal"
+          },
           "instructions": {
             "maxLength": 20000,
             "type": "string"
@@ -149,6 +155,38 @@
           "toolsets",
           "plugins",
           "questions"
+        ],
+        "type": "object"
+      },
+      "AgentsExternal": {
+        "additionalProperties": false,
+        "properties": {
+          "auth": {
+            "description": "subscription or api",
+            "type": "string"
+          },
+          "device": {
+            "description": "a paired computer of the creator",
+            "type": "string"
+          },
+          "dir": {
+            "description": "absolute or starting with ~",
+            "type": "string"
+          },
+          "model": {
+            "description": "a model of runs, with auth api only",
+            "type": "string"
+          },
+          "program": {
+            "description": "claude-code, codex, opencode or antigravity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "program",
+          "device",
+          "dir",
+          "auth"
         ],
         "type": "object"
       },

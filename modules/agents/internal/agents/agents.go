@@ -31,10 +31,22 @@ type Agent struct {
 	Toolsets     []string  `json:"toolsets" nullable:"false"`
 	Plugins      []string  `json:"plugins"`
 	Collections  []string  `json:"collections"`
+	External     *External `json:"external,omitempty"`
 	Questions    []string  `json:"questions" nullable:"false"`
 	Plugin       string    `json:"plugin" nullable:"false"`
 	CreatedBy    string    `json:"created_by"`
 	CreatedAt    time.Time `json:"created_at"`
+}
+
+// External is how an agent runs a coding program on a person's computer
+// instead of on a model of nuevos. Its device belongs to the agent's creator,
+// which is why only the creator may use the agent.
+type External struct {
+	Program string `json:"program" doc:"claude-code, codex, opencode or antigravity"`
+	Device  string `json:"device" doc:"a paired computer of the creator"`
+	Dir     string `json:"dir" doc:"absolute or starting with ~"`
+	Auth    string `json:"auth" doc:"subscription or api"`
+	Model   string `json:"model,omitempty" doc:"a model of runs, with auth api only"`
 }
 
 const (
@@ -116,10 +128,19 @@ func (s *Service) findPluginAgent(ctx context.Context, tenant, id string) (modul
 	return module.PluginAgent{}, false, nil
 }
 
-const agentSelect = `SELECT id, name, color, description, instructions, model, toolsets, plugins, collections, questions, '' AS plugin, created_by, created_at FROM agents.agents`
+const agentSelect = `SELECT id, name, color, description, instructions, model, toolsets, plugins, collections, external, questions, '' AS plugin, created_by, created_at FROM agents.agents`
+
+// visible says whether subject may see the agent. Agents are shared in the
+// company, but an external one runs on a device of its creator, so nobody else
+// may use it. An empty subject is a backend, which is nobody's creator.
+func visible(a Agent, subject string) bool {
+	return a.External == nil || (subject != "" && a.CreatedBy == subject)
+}
 
 // An empty owner sees every agent of the tenant; otherwise only that person's.
-func (s *Service) get(ctx context.Context, tenant, subject, id string) (Agent, error) {
+// subject is who calls: it may be empty for a backend, and only it may see its
+// own external agents.
+func (s *Service) get(ctx context.Context, tenant, subject, owner, id string) (Agent, error) {
 	if id == defaultID {
 		return defaultAgent(), nil
 	}
@@ -133,13 +154,16 @@ func (s *Service) get(ctx context.Context, tenant, subject, id string) (Agent, e
 		}
 		return fromPluginAgent(a), nil
 	}
-	rows, _ := s.DB.Query(ctx, agentSelect+` WHERE tenant = $1 AND id = $2 AND ($3 = '' OR created_by = $3)`, tenant, id, subject)
+	rows, _ := s.DB.Query(ctx, agentSelect+` WHERE tenant = $1 AND id = $2 AND ($3 = '' OR created_by = $3)`, tenant, id, owner)
 	a, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[Agent])
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Agent{}, server.NotFound("agent")
 	}
 	if err != nil {
 		return Agent{}, err
+	}
+	if !visible(a, subject) {
+		return Agent{}, server.NotFound("agent")
 	}
 	return a.normalized(), nil
 }
@@ -152,12 +176,13 @@ func matchesSearch(a Agent, search string) bool {
 	return strings.Contains(strings.ToLower(a.Name), search) || strings.Contains(strings.ToLower(a.Description), search)
 }
 
-func (s *Service) list(ctx context.Context, tenant, subject, search string, p server.Page) (server.List[Agent], error) {
+func (s *Service) list(ctx context.Context, tenant, subject, owner, search string, p server.Page) (server.List[Agent], error) {
 	var l server.List[Agent]
 	search = strings.TrimSpace(search)
-	where := ` WHERE tenant = $1 AND ($2 = '' OR created_by = $2) AND (strpos(lower(name), lower($3)) > 0 OR strpos(lower(description), lower($3)) > 0)`
+	// subject may be empty for a backend: an external agent is then not shown.
+	where := ` WHERE tenant = $1 AND ($2 = '' OR created_by = $2) AND (external IS NULL OR created_by = $4) AND (strpos(lower(name), lower($3)) > 0 OR strpos(lower(description), lower($3)) > 0)`
 	var stored int
-	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM agents.agents`+where, tenant, subject, search).Scan(&stored); err != nil {
+	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM agents.agents`+where, tenant, owner, search, subject).Scan(&stored); err != nil {
 		return l, err
 	}
 	brought, err := s.pluginAgents(ctx, tenant)
@@ -186,7 +211,7 @@ func (s *Service) list(ctx context.Context, tenant, subject, search string, p se
 		}
 	}
 	if limit > 0 && offset < stored {
-		rows, _ := s.DB.Query(ctx, agentSelect+where+` ORDER BY created_at ASC, id ASC LIMIT $4 OFFSET $5`, tenant, subject, search, limit, offset)
+		rows, _ := s.DB.Query(ctx, agentSelect+where+` ORDER BY created_at ASC, id ASC LIMIT $5 OFFSET $6`, tenant, owner, search, subject, limit, offset)
 		qr, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Agent])
 		if err != nil {
 			return l, err
@@ -221,6 +246,48 @@ type cleaned struct {
 	name, description, instructions, model string
 	toolsets, plugins, collections         []string
 	questions                              []string
+	external                               *External
+}
+
+// cleanExternal checks the shape of the external setting. Whether the device
+// and the model exist is checked when a run starts.
+func cleanExternal(e *External) (*External, error) {
+	if e == nil {
+		return nil, nil
+	}
+	out := &External{
+		Program: strings.TrimSpace(e.Program),
+		Device:  strings.TrimSpace(e.Device),
+		Dir:     strings.TrimSpace(e.Dir),
+		Auth:    strings.TrimSpace(e.Auth),
+		Model:   strings.TrimSpace(e.Model),
+	}
+	switch out.Program {
+	case module.ProgramClaudeCode, module.ProgramCodex, module.ProgramOpenCode, module.ProgramAntigravity:
+	default:
+		return nil, server.Invalid("external.program must be claude-code, codex, opencode or antigravity")
+	}
+	if out.Device == "" {
+		return nil, server.Invalid("external.device must not be empty")
+	}
+	if out.Dir == "" || (!strings.HasPrefix(out.Dir, "/") && !strings.HasPrefix(out.Dir, "~")) {
+		return nil, server.Invalid("external.dir must be an absolute path or start with ~")
+	}
+	switch out.Auth {
+	case module.AuthSubscription, module.AuthAPI:
+	default:
+		return nil, server.Invalid("external.auth must be subscription or api")
+	}
+	if out.Program == module.ProgramAntigravity && out.Auth != module.AuthSubscription {
+		return nil, server.Invalid("antigravity can only use the account signed in on the computer")
+	}
+	if out.Auth == module.AuthAPI && out.Model == "" {
+		return nil, server.Invalid("external.model is required with auth api")
+	}
+	if out.Auth == module.AuthSubscription && out.Model != "" {
+		return nil, server.Invalid("external.model is only allowed with auth api")
+	}
+	return out, nil
 }
 
 func validate(b agentBody) (cleaned, error) {
@@ -287,6 +354,11 @@ func validate(b agentBody) (cleaned, error) {
 	if c.questions == nil {
 		c.questions = []string{}
 	}
+	external, err := cleanExternal(b.External)
+	if err != nil {
+		return c, err
+	}
+	c.external = external
 	return c, nil
 }
 
@@ -358,7 +430,8 @@ func (s *Service) put(ctx context.Context, me *server.Caller, in *putAgent) (Age
 	}
 	by, creator := me.Identity, me.Subject
 	var owner string
-	err = s.DB.QueryRow(ctx, `SELECT created_by FROM agents.agents WHERE tenant = $1 AND id = $2`, me.Tenant, in.ID).Scan(&owner)
+	var ownerExternal bool
+	err = s.DB.QueryRow(ctx, `SELECT created_by, external IS NOT NULL FROM agents.agents WHERE tenant = $1 AND id = $2`, me.Tenant, in.ID).Scan(&owner, &ownerExternal)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		var n int
@@ -372,31 +445,40 @@ func (s *Service) put(ctx context.Context, me *server.Caller, in *putAgent) (Age
 		return Agent{}, err
 	case me.Owner != "" && owner != me.Owner:
 		return Agent{}, server.NotFound("agent")
+	case (ownerExternal || c.external != nil) && owner != me.Subject:
+		// The device belongs to the creator, so nobody else may use or change it.
+		return Agent{}, server.NotFound("agent")
 	default: // an existing agent keeps its creator, also when an owner changes it
 		creator = owner
 	}
-	runner, ok := s.runner()
-	if !ok {
-		return Agent{}, errors.New("runs are not available")
+	if c.external != nil && creator == "" {
+		return Agent{}, server.Invalid("an assistant that runs on a computer must belong to a person")
 	}
-	if err := runner.Check(ctx, by, checkRequest(c)); err != nil {
-		return Agent{}, err
+	if c.external == nil { // model and toolsets do not apply to an external agent
+		runner, ok := s.runner()
+		if !ok {
+			return Agent{}, errors.New("runs are not available")
+		}
+		if err := runner.Check(ctx, by, checkRequest(c)); err != nil {
+			return Agent{}, err
+		}
 	}
 	tag, err := s.DB.Exec(ctx, `
-		INSERT INTO agents.agents AS a (tenant, id, created_by, name, color, description, instructions, model, toolsets, plugins, questions, collections)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		INSERT INTO agents.agents AS a (tenant, id, created_by, name, color, description, instructions, model, toolsets, plugins, questions, collections, external)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		ON CONFLICT (tenant, id) DO UPDATE SET name = EXCLUDED.name, color = EXCLUDED.color, description = EXCLUDED.description,
 			instructions = EXCLUDED.instructions, model = EXCLUDED.model, toolsets = EXCLUDED.toolsets,
-			plugins = EXCLUDED.plugins, questions = EXCLUDED.questions, collections = EXCLUDED.collections, updated_at = now()
+			plugins = EXCLUDED.plugins, questions = EXCLUDED.questions, collections = EXCLUDED.collections,
+			external = EXCLUDED.external, updated_at = now()
 		WHERE a.created_by = EXCLUDED.created_by`,
-		me.Tenant, in.ID, creator, c.name, in.Body.Color, c.description, c.instructions, c.model, c.toolsets, c.plugins, c.questions, c.collections)
+		me.Tenant, in.ID, creator, c.name, in.Body.Color, c.description, c.instructions, c.model, c.toolsets, c.plugins, c.questions, c.collections, c.external)
 	if err != nil {
 		return Agent{}, err
 	}
 	if tag.RowsAffected() == 0 {
 		return Agent{}, server.Conflict("this id is taken")
 	}
-	return s.get(ctx, me.Tenant, me.Owner, in.ID)
+	return s.get(ctx, me.Tenant, me.Subject, me.Owner, in.ID)
 }
 
 func (s *Service) remove(ctx context.Context, me *server.Caller, id string) error {
@@ -437,9 +519,14 @@ func (s *Service) Agent(ctx context.Context, by server.Identity, id string) (jso
 		}{a.System, nil}
 		return json.Marshal(out)
 	}
-	a, err := s.get(ctx, by.Tenant, "", id)
+	a, err := s.get(ctx, by.Tenant, by.Subject, "", id)
 	if err != nil {
 		return nil, err
+	}
+	if a.External != nil { // model, system and toolsets do not apply
+		return json.Marshal(struct {
+			External *External `json:"external"`
+		}{a.External})
 	}
 	out := struct {
 		Model    string         `json:"model,omitempty"`
