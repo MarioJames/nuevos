@@ -46,6 +46,10 @@
     }
   },
   "access": {
+    "company": "示例公司",
+    "owners": [
+      "boss@example.com"
+    ],
     "login": {
       "issuer": "https://id.example.com",
       "client_id": "nuevos",

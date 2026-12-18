@@ -11,7 +11,8 @@ CREATE TABLE access.users (
   UNIQUE (issuer, external_id)
 );
 
--- A workspace is the tenant of everything in it. Every person gets one.
+-- A workspace is the tenant of everything in it. A deployment has one
+-- company workspace: the oldest row. Older personal workspaces stay.
 CREATE TABLE access.workspaces (
   id text PRIMARY KEY,
   name text NOT NULL,
@@ -21,7 +22,7 @@ CREATE TABLE access.workspaces (
 CREATE TABLE access.members (
   tenant text NOT NULL REFERENCES access.workspaces (id) ON DELETE CASCADE,
   subject text NOT NULL REFERENCES access.users (id) ON DELETE CASCADE,
-  role text NOT NULL, -- owner
+  role text NOT NULL, -- kept for the record; rights come from the owners setting
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant, subject)
 );

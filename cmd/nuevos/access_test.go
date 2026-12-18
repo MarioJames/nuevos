@@ -15,9 +15,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const all = `{"runs":{"models":{"m":{"base_url":%q,"api_key_secret":"k"}}},"access":{},"knowledge":{"embedding":{"base_url":%q,"api_key_secret":"k","model":"e"}}}`
+const all = `{"runs":{"models":{"m":{"base_url":%q,"api_key_secret":"k"}}},"access":{"owners":["ann@example.com"]},"knowledge":{"embedding":{"base_url":%q,"api_key_secret":"k","model":"e"}}}`
 
-// people starts the program. Ann owns workspace "t" and Bob owns "w-bob".
+// people starts the program. Ann is an owner of the company workspace "t"
+// and Bob is a member of it; "w-bob" is a workspace from before the company.
 func people(t *testing.T, model string) (do func(who, method, path, body string, head ...string) (int, string), url string) {
 	t.Helper()
 	return peopleWith(t, fmt.Appendf(nil, all, model, model))
@@ -32,9 +33,9 @@ func peopleWith(t *testing.T, config []byte) (do func(who, method, path, body st
 		t.Fatal(err)
 	}
 	t.Cleanup(closeAll)
-	sql(t, url, `INSERT INTO access.users SELECT p, 'test', p, p, '' FROM unnest('{ann,bob}'::text[]) p`,
-		`INSERT INTO access.workspaces VALUES ('t', 'Ann'), ('w-bob', 'Bob')`,
-		`INSERT INTO access.members VALUES ('t', 'ann', 'owner'), ('w-bob', 'bob', 'owner')`)
+	sql(t, url, `INSERT INTO access.users (id, issuer, external_id, name, email) VALUES ('ann', 'test', 'ann', 'Ann', 'ann@example.com'), ('bob', 'test', 'bob', 'Bob', 'bob@example.com')`,
+		`INSERT INTO access.workspaces VALUES ('t', 'Company'), ('w-bob', 'Bob')`,
+		`INSERT INTO access.members VALUES ('t', 'ann', 'member'), ('t', 'bob', 'member')`)
 	do = func(who, method, path, body string, head ...string) (int, string) {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer key")
@@ -68,9 +69,15 @@ func sql(t *testing.T, url string, statements ...string) {
 	}
 }
 
-func TestOwnWorkspace(t *testing.T) {
+// One company workspace for everybody: an owner may do everything, a member
+// reads everything and changes only their own things, and another workspace
+// is refused.
+func TestCompanyWorkspaceSharing(t *testing.T) {
 	do, _ := people(t, "http://127.0.0.1:1")
 	if code, b := do("ann", "PUT", "/v1/knowledge/collections/c", `{"name":"C","description":""}`); code != 200 {
+		t.Fatal(code, b)
+	}
+	if code, b := do("bob", "PUT", "/v1/knowledge/collections/d", `{"name":"D","description":""}`); code != 200 {
 		t.Fatal(code, b)
 	}
 	const file = "/v1/knowledge/files/a?collection=c&title=x"
@@ -80,15 +87,18 @@ func TestOwnWorkspace(t *testing.T) {
 		want                    string
 		head                    []string
 	}{
-		{"somebody else", "bob", "GET", "/v1/knowledge/files", 403, "not_a_member", nil},
 		{"owner creates", "ann", "PUT", file, 202, `"created_by":"ann"`, nil},
+		{"member sees the owner's file", "bob", "GET", "/v1/knowledge/files", 200, `"created_by":"ann"`, nil},
+		{"member's permissions", "bob", "GET", "/v1/system/me", 200, `"permissions":{"access:read":"all","knowledge:read":"all","knowledge:write":"own","runs:read":"all","runs:write":"own"}`, nil},
+		{"member cannot delete the owner's file", "bob", "DELETE", "/v1/knowledge/files/a", 403, "not_yours", nil},
+		{"member creates in their own knowledge base", "bob", "PUT", "/v1/knowledge/files/b?collection=d&title=x", 202, `"created_by":"bob"`, nil},
 		{"owner sees everything", "ann", "GET", "/v1/system/me", 200, `"permissions":{"access:read":"all","knowledge:read":"all","knowledge:write":"all","runs:read":"all","runs:write":"all"}`, nil},
 		{"a read-only key", "ann", "DELETE", "/v1/knowledge/files/a", 403, "missing permission", []string{"X-Limit", `{"*:read":"all"}`}},
-		{"a key for other people's files gives nothing", "bob", "GET", "/v1/knowledge/files", 403, "not_a_member", []string{"X-Limit", `{"*:read":"all"}`}},
-		{"bob in his own workspace", "bob", "GET", "/v1/knowledge/files", 200, `"total":0`, []string{"X-Tenant-ID", "w-bob"}},
-		{"ann in bob's", "ann", "GET", "/v1/knowledge/files", 403, "not_a_member", []string{"X-Tenant-ID", "w-bob"}},
+		{"in another workspace", "bob", "GET", "/v1/knowledge/files", 403, "not_a_member", []string{"X-Tenant-ID", "w-bob"}},
+		{"owner in another workspace", "ann", "GET", "/v1/knowledge/files", 403, "not_a_member", []string{"X-Tenant-ID", "w-bob"}},
 		{"an app without the apps module", "ann", "GET", "/v1/knowledge/files", 403, "apps are off", []string{"X-Nuevos-App", "crm"}},
 		{"nobody", "", "GET", "/v1/knowledge/files", 401, "not signed in", []string{"Authorization", ""}},
+		{"member deletes their own file", "bob", "DELETE", "/v1/knowledge/files/b", 204, "", nil},
 		{"owner deletes", "ann", "DELETE", "/v1/knowledge/files/a", 204, "", nil},
 	} {
 		if code, b := do(c.who, c.method, c.path, "text", c.head...); code != c.code || !strings.Contains(b, c.want) {
@@ -144,7 +154,6 @@ func TestAgentActsForPerson(t *testing.T) {
 	}))
 	defer model.Close()
 	do, url = people(t, model.URL)
-	sql(t, url, `INSERT INTO access.members VALUES ('t', 'bob', 'owner')`) // a second owner
 	start := func(who string, head ...string) (id string) {
 		code, b := do(who, "POST", "/v1/runs", `{"model":"m","toolsets":{"knowledge":{"collections":["c"]}},"messages":[{"role":"user","content":"price?"}]}`, head...)
 		var run struct{ ID string }

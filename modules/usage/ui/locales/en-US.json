@@ -1,6 +1,7 @@
 {
   "title": "Usage",
-  "description": "Model usage of conversations and tasks in this workspace; the numbers come from the model providers and may differ slightly from the bill.",
+  "description.own": "This shows your model usage in conversations and tasks; the numbers come from the model providers and may differ slightly from the bill.",
+  "description.all": "This shows the model usage of all company members in conversations and tasks; the numbers come from the model providers and may differ slightly from the bill.",
   "range": "Time range",
   "range.7": "Last 7 days",
   "range.30": "Last 30 days",

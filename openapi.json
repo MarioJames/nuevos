@@ -20,6 +20,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "created_by": {
+            "type": "string"
+          },
           "description": {
             "type": "string"
           },
@@ -72,6 +75,7 @@
           "collections",
           "questions",
           "plugin",
+          "created_by",
           "created_at"
         ],
         "type": "object"
@@ -1462,20 +1466,24 @@
       "PeopleProfile": {
         "additionalProperties": false,
         "properties": {
+          "company": {
+            "type": "string"
+          },
           "email": {
             "type": "string"
           },
           "name": {
             "type": "string"
           },
-          "workspace": {
+          "role": {
             "type": "string"
           }
         },
         "required": [
           "name",
           "email",
-          "workspace"
+          "company",
+          "role"
         ],
         "type": "object"
       },
@@ -1735,11 +1743,15 @@
             },
             "type": "array"
           },
+          "scope": {
+            "type": "string"
+          },
           "total": {
             "$ref": "#/components/schemas/UsageTotal"
           }
         },
         "required": [
+          "scope",
           "total",
           "days",
           "models",

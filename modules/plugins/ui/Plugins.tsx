@@ -223,6 +223,7 @@ function AddPlugin({ onInstalled }: { onInstalled: (installed: Plugin[]) => void
 
 export default function Plugins() {
   const t = useT('plugins');
+  const canManage = useCan('plugins:manage');
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
   const plugins = useSWR('plugins/items', listPlugins, { shouldRetryOnError: false });
@@ -243,7 +244,7 @@ export default function Plugins() {
   return (
     <>
       <PageHeader
-        action={<AddPlugin onInstalled={afterInstall} />}
+        action={canManage ? <AddPlugin onInstalled={afterInstall} /> : <Text type="secondary">{t('manage.note')}</Text>}
         description={t('description')}
         title={t('title')}
       />

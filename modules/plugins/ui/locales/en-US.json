@@ -5,6 +5,7 @@
   "search": "Search plugins",
   "empty": "No plugins yet. A plugin is a package that can contain skills, outside services, ready-made assistants or an app page.",
   "add": "Add plugin",
+  "manage.note": "Installing and managing plugins requires administrator permission.",
   "enabled": "Enabled",
   "company": "Provided by the company",
   "tag.skills": "Skills {{count}}",

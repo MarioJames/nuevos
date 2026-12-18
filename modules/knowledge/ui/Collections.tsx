@@ -1,6 +1,6 @@
 import { Alert, Button, createStaticStyles, Empty, Flexbox, Input, Text } from '@lobehub/ui';
 import { PageHeader, PageLoading } from '@lobehub/ui/dashboard';
-import { api, call, DialogAction, text, useSignal, useT, type Schemas } from '@nuevos/ui';
+import { api, call, DialogAction, text, useCan, useSignal, useT, type Schemas } from '@nuevos/ui';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import useSWR from 'swr';
@@ -27,6 +27,8 @@ export function CollectionDialog({ collection, onDone }: { collection?: Collecti
   const [name, setName] = useState(collection?.name ?? '');
   const [description, setDescription] = useState(collection?.description ?? '');
   const isNew = !collection;
+  const can = useCan('knowledge:write', collection?.created_by);
+  if (!can) return null;
   return (
     <DialogAction
       do={async () => {

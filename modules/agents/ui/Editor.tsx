@@ -25,7 +25,7 @@ const revalidate = () => mutate((key) => typeof key === 'string' && key.startsWi
 function Form({ agent }: { agent?: Agent }) {
   const t = useT('agents');
   const navigate = useNavigate();
-  const canWrite = useCan('agents:write');
+  const canWrite = useCan('agents:write', agent?.created_by);
   const canReadPlugins = useCan('plugins:read');
   const canReadKnowledge = useCan('knowledge:read');
   const options = useSWR('/v1/runs/options', () => get<Options>('/v1/runs/options'), { shouldRetryOnError: false });
@@ -38,7 +38,8 @@ function Form({ agent }: { agent?: Agent }) {
   const isDefault = agent?.id === 'default';
   const isPlugin = Boolean(agent?.plugin) || Boolean(agent?.id.includes(':'));
   const fixed = isDefault || isPlugin;
-  const readOnly = isPlugin;
+  const colleague = Boolean(agent) && !fixed && !canWrite;
+  const readOnly = isPlugin || (Boolean(agent) && !canWrite);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<unknown>();
   const [errors, setErrors] = useState<Record<string, string | undefined>>({});
@@ -95,7 +96,7 @@ function Form({ agent }: { agent?: Agent }) {
   };
 
   const save = async () => {
-    if (busy || fixed || !validate()) return;
+    if (busy || fixed || readOnly || !validate()) return;
     setBusy(true);
     setFailed(undefined);
     const id = agent?.id ?? `a_${crypto.randomUUID().replaceAll('-', '')}`;
@@ -150,6 +151,7 @@ function Form({ agent }: { agent?: Agent }) {
             {agent && !fixed && (
               <Action
                 confirm={{ content: t('delete.content'), title: t('delete.title', { name: agent.name || t('default.name') }) }}
+                creator={agent.created_by}
                 danger
                 do={async () => {
                   await call(api.DELETE('/v1/agents/items/{id}', { params: { path: { id: agent.id } } }));
@@ -174,6 +176,7 @@ function Form({ agent }: { agent?: Agent }) {
       <Flexbox gap={20} style={{ marginBlockStart: 16, maxWidth: 720 }}>
         {isDefault && <Alert title={t('default.hint')} type="info" />}
         {isPlugin && <Alert title={t('plugin.note', { name: agent?.plugin ?? '' })} type="info" />}
+        {colleague && <Alert title={t('colleague.note')} type="info" />}
         {failed !== undefined && (
           <Alert description={failed instanceof ApiError && failed.code === 'invalid_request' ? failed.detail : undefined} title={failed instanceof ApiError ? failed.message : text('system', 'errors.internal')} type="error" />
         )}

@@ -25,6 +25,8 @@ func (roleAccess) Grants(_ context.Context, _, subject string) (server.Grants, e
 	switch subject {
 	case "ann", "bob":
 		return server.Grants{"usage:read": server.Own}, nil
+	case "member": // the grants the access module gives a member
+		return server.Grants{"*:read": server.All, "*:write": server.Own, "usage:read": server.Own}, nil
 	case "boss":
 		return server.Grants{"usage:read": server.All}, nil
 	}
@@ -180,6 +182,7 @@ type sumAgent struct {
 }
 
 type sumSummary struct {
+	Scope  string     `json:"scope"`
 	Total  sumTotal   `json:"total"`
 	Days   []sumDay   `json:"days"`
 	Models []sumModel `json:"models"`
@@ -219,6 +222,9 @@ func TestFactsTwiceOutOfOrderAndUnknownRun(t *testing.T) {
 	e.drain()
 
 	now := e.summary("t", "", "")
+	if now.Scope != "all" {
+		t.Fatalf("backend scope: %q", now.Scope)
+	}
 	if now.Total != (sumTotal{Runs: 1, InputTokens: 100, CachedTokens: 20, OutputTokens: 10}) {
 		t.Fatalf("duplicate fact: %+v", now.Total)
 	}
@@ -348,6 +354,9 @@ func TestSummaryScopeAndWorkspace(t *testing.T) {
 	e.apply("other", at, module.RunStatus{RunID: "r3", Subject: "ann", Model: "m1", Agent: "default", Seq: 1, InputTokens: 999, CachedTokens: 0, OutputTokens: 999})
 
 	own := e.summary("t", "ann", "?from=2026-12-10&to=2026-12-11")
+	if own.Scope != "own" {
+		t.Fatalf("own scope: %q", own.Scope)
+	}
 	if own.Total != (sumTotal{Runs: 1, InputTokens: 100, CachedTokens: 20, OutputTokens: 10}) {
 		t.Fatalf("own: %+v", own.Total)
 	}
@@ -360,8 +369,15 @@ func TestSummaryScopeAndWorkspace(t *testing.T) {
 	if mine := e.summary("t", "ann", "?from=2026-12-10&to=2026-12-11&mine=true"); mine.Total != own.Total {
 		t.Fatalf("own with mine: %+v", mine.Total)
 	}
+	// A member's usage:read own narrows the wildcard read to their own runs.
+	if member := e.summary("t", "member", "?from=2026-12-10&to=2026-12-11"); member.Scope != "own" || member.Total != (sumTotal{}) {
+		t.Fatalf("member: %q %+v", member.Scope, member.Total)
+	}
 
 	all := e.summary("t", "boss", "?from=2026-12-10&to=2026-12-11")
+	if all.Scope != "all" {
+		t.Fatalf("all scope: %q", all.Scope)
+	}
 	if all.Total != (sumTotal{Runs: 2, InputTokens: 150, CachedTokens: 20, OutputTokens: 15}) {
 		t.Fatalf("all: %+v", all.Total)
 	}
@@ -380,7 +396,7 @@ func TestSummaryScopeAndWorkspace(t *testing.T) {
 	if err := json.Unmarshal([]byte(b), &bossMine); err != nil {
 		t.Fatal(err)
 	}
-	if bossMine.Total != (sumTotal{Runs: 0}) || len(bossMine.Days) != 2 || !strings.Contains(b, `"models":[]`) || !strings.Contains(b, `"agents":[]`) {
+	if bossMine.Scope != "own" || bossMine.Total != (sumTotal{Runs: 0}) || len(bossMine.Days) != 2 || !strings.Contains(b, `"models":[]`) || !strings.Contains(b, `"agents":[]`) {
 		t.Fatalf("boss mine: %s", b)
 	}
 

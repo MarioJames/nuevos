@@ -28,7 +28,9 @@ func TestModules(t *testing.T) {
 	url := withSecrets(t)
 	handler, h, closeAll := openEveryModule(t, url, sections)
 	defer closeAll()
-	sql(t, url, `INSERT INTO access.users SELECT p, 'test', p, p, '' FROM unnest('{ann,bob}'::text[]) p`, `INSERT INTO access.workspaces VALUES ('t', 'Ann'), ('w-bob', 'Bob')`, `INSERT INTO access.members VALUES ('t', 'ann', 'owner'), ('w-bob', 'bob', 'owner')`)
+	// Ann's e-mail is the owner the example settings name; Bob belongs only to
+	// an old workspace, never to the company.
+	sql(t, url, `INSERT INTO access.users (id, issuer, external_id, name, email) VALUES ('ann', 'test', 'ann', 'Ann', 'boss@example.com'), ('bob', 'test', 'bob', 'Bob', 'bob@example.com')`, `INSERT INTO access.workspaces VALUES ('t', 'Ann'), ('w-bob', 'Bob')`, `INSERT INTO access.members VALUES ('t', 'ann', 'member'), ('w-bob', 'bob', 'member')`)
 	doc, err := h.Server.Document()
 	must(t, err)
 	ops, perms := suiteOps(t, doc)
@@ -69,7 +71,7 @@ func TestModules(t *testing.T) {
 					}
 				}
 				check("without credentials", nil, 401, "")
-				check("as a non-member", map[string]string{"Authorization": "Bearer key", "X-Tenant-ID": "t", "X-Subject-ID": "bob"}, 403, "")
+				check("as a non-member", map[string]string{"Authorization": "Bearer key", "X-Tenant-ID": "t", "X-Subject-ID": "bob"}, 403, "not_a_member")
 				check("limited to everything but "+op.Permission, limit(without), 403, "missing permission")
 				code, b := send(op, limit(map[string]string{op.Permission: "own"}))
 				switch {

@@ -32,6 +32,7 @@
   "collections.choose": "Choose knowledge bases",
   "collections.failed": "The knowledge base list could not be loaded",
   "plugin.note": "Provided by the plugin “{{name}}”",
+  "colleague.note": "This assistant was created by a colleague. You can use it, but you cannot change it.",
   "tools.title": "Plans and questions",
   "tools.description": "Lists what to do and asks you when a decision is needed",
   "questions": "Questions to start with",

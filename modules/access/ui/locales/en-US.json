@@ -2,7 +2,10 @@
   "title": "Account",
   "name": "Name",
   "email": "Email",
-  "workspace": "Workspace",
+  "company": "Company",
+  "role": "Role",
+  "role.owner": "Administrator",
+  "role.member": "Member",
   "leave": "Sign out",
   "leave.failed": "Signing out failed. Try again"
 }

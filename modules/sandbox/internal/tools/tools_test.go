@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MarioJames/nuevos/module"
+	"github.com/MarioJames/nuevos/server"
 )
 
 func TestToken(t *testing.T) {
@@ -86,6 +87,13 @@ func TestMediaType(t *testing.T) {
 	}
 }
 
+type memberAccess struct{}
+
+func (memberAccess) Grants(context.Context, string, string) (server.Grants, error) {
+	return server.Grants{"sandbox:read": server.All, "sandbox:write": server.Own}, nil
+}
+func (memberAccess) Name(context.Context, string) (string, error) { return "", nil }
+
 func TestTools(t *testing.T) {
 	wantWhere := "Files that the person sent are in /work. Files of plugins are in " + module.PluginRoot + ". " +
 		"There is no internet and no internal network access, so nothing can be installed. " +
@@ -104,6 +112,13 @@ func TestTools(t *testing.T) {
 	if len(list) != len(want) {
 		t.Fatalf("got %d tools, want %d", len(list), len(want))
 	}
+	// A member-like scope (write range own) gets the tools that act only in the
+	// run's own sandbox, so they are marked Owned.
+	srv := &server.Server{Access: memberAccess{}}
+	member, err := srv.Rights(context.Background(), server.Identity{Tenant: "t", Subject: "ann"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tool := range list {
 		need, ok := want[tool.Name]
 		if !ok {
@@ -112,6 +127,13 @@ func TestTools(t *testing.T) {
 		}
 		if tool.Needs != need {
 			t.Errorf("%s needs %q, want %q", tool.Name, tool.Needs, need)
+		}
+		owned := tool.Name != "read"
+		if tool.Owned != owned {
+			t.Errorf("%s owned = %v, want %v", tool.Name, tool.Owned, owned)
+		}
+		if _, ok := member.Allow("sandbox:"+tool.Needs, tool.Owned); !ok {
+			t.Errorf("a member (range own) does not get sandbox__%s", tool.Name)
 		}
 		if tool.Changes {
 			t.Errorf("%s is marked Changes", tool.Name)

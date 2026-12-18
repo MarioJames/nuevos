@@ -64,6 +64,7 @@ function Section({ children, id, title }: { children: ReactNode; id?: string; ti
 }
 
 function AgreeButton({ canManage, label, loading, onClick }: { canManage: boolean; label: string; loading: boolean; onClick: () => void }) {
+  if (!canManage) return null;
   return (
     <Flexbox align="start">
       <Button disabled={!canManage} loading={loading} onClick={onClick} type="primary">

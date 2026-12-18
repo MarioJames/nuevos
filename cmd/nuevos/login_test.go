@@ -277,9 +277,10 @@ func TestBrowserLogin(t *testing.T) {
 		return find(head, "nuevos")
 	}
 	type profile struct {
-		Name      string `json:"name"`
-		Email     string `json:"email"`
-		Workspace string `json:"workspace"`
+		Name    string `json:"name"`
+		Email   string `json:"email"`
+		Company string `json:"company"`
+		Role    string `json:"role"`
 	}
 	type systemMe struct {
 		Subject string `json:"subject"`
@@ -298,13 +299,13 @@ func TestBrowserLogin(t *testing.T) {
 		return code, m, body
 	}
 
-	// A full sign-in. The person gets a workspace of their own.
+	// A full sign-in. The person joins the one company workspace.
 	first := login("/welcome")
 	if first.Name != "nuevos" || !first.HttpOnly || first.Secure || first.SameSite != http.SameSiteLaxMode || first.Path != "/" {
 		t.Fatalf("session cookie: %+v", first)
 	}
 	code, me, body := accessMe(first)
-	if code != 200 || me.Name != "Ann Example" || me.Email != "ann@example.com" || me.Workspace == "" {
+	if code != 200 || me.Name != "Ann Example" || me.Email != "ann@example.com" || me.Company != "公司" || me.Role != "member" {
 		t.Fatalf("access/me: %d %s", code, body)
 	}
 	code, sys, body := systemMeOf(first, nil)
@@ -342,9 +343,9 @@ func TestBrowserLogin(t *testing.T) {
 	if code, other, body := systemMeOf(first, map[string]string{"X-Tenant-ID": "w-other"}); code != 200 || other.Tenant != sys.Tenant {
 		t.Fatalf("X-Tenant-ID changed the tenant: %d %s", code, body)
 	}
-	// A second sign-in returns to the same workspace.
+	// A second sign-in returns to the same company.
 	second := login("/")
-	if code, again, body := accessMe(second); code != 200 || again.Workspace != me.Workspace {
+	if code, again, body := accessMe(second); code != 200 || again.Company != me.Company || again.Role != me.Role {
 		t.Fatalf("second sign-in: %d %s", code, body)
 	}
 	if _, again, _ := systemMeOf(second, nil); again.Tenant != sys.Tenant || again.Subject != sys.Subject {

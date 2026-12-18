@@ -32,6 +32,7 @@
   "collections.choose": "选择知识库",
   "collections.failed": "知识库列表暂时无法加载",
   "plugin.note": "由插件“{{name}}”提供",
+  "colleague.note": "这个助理由同事创建。你可以使用它，但不能修改。",
   "tools.title": "计划与提问",
   "tools.description": "列出要做的事情，并在需要你决定时提问",
   "questions": "开始对话的问题",

@@ -31,10 +31,11 @@ export function Enabled({ onDone, plugin }: { onDone: () => Promise<void>; plugi
       setNext(undefined);
     }
   };
+  if (!can) return null;
   return (
     <Switch
       checked={next ?? plugin.enabled}
-      disabled={!can || plugin.company}
+      disabled={plugin.company}
       loading={next !== undefined}
       onChange={(enabled) => void toggle(enabled)}
       title={t('enabled')}

@@ -135,6 +135,8 @@ environment: `docker run --rm -i -e DATABASE_URL -e NUEVOS_SECRET_KEYS <image> s
 | `sandbox.url`, `key_secret` | required | Address of an [Onlyboxes](https://github.com/coolfan1024/onlyboxes) console, and the secret of `sandbox` with its JIT signing key. Give its workers a network without a way out. |
 | `plugins.dir`, `allow` | | A folder with one folder for each plugin of the company, and for each of these plugins the workspace IDs that may use it, or `["*"]`. |
 | `knowledge.embedding.base_url`, `api_key_secret`, `model` | required when `knowledge` is on | OpenAI-compatible embedding endpoint (1024 dimensions), secret of `knowledge` holding its API key, model. |
+| `access.company` | 「公司」 | Name of the company, shown on the account page and kept on its workspace. |
+| `access.owners` | none | E-mail addresses of the company's owners, compared without regard to case. Owners may do everything; sign-in needs no special account. |
 | `access.login.issuer`, `client_id`, `secret`, `url` | | OpenID Connect sign-in; see below. |
 | `access`, `knowledge`, `schedules`, `plugins`, … | off | A section with the module's name turns the module on. `knowledge` needs `embedding`, `access` may have `login`, and `{}` is enough for the others. |
 
@@ -151,8 +153,26 @@ Add a `login` object to `access` to sign people in with OpenID Connect:
 and save the client secret with `nuevos secret set access oidc`.
 
 The redirect URI is `<url>/v1/access/callback`; `GET /v1/access/login?to=/path`
-starts sign-in and the provider decides who may sign in. On first sign-in a
-person gets a workspace of their own and is its owner.
+starts sign-in and the provider decides who may sign in.
+
+One deployment is one company, and its data belongs to the company: there is
+one workspace for everybody. The first person to sign in creates it (with the
+`access.company` name, 「公司」 when the setting is empty); everybody who
+signs in after that joins it. Setting `access.company` renames that
+workspace. Workspaces from before this model (one per person) stay in the
+database with their data, but nobody signs in to them any more: a session or
+a backend call that names another workspace is refused with 403
+`not_a_member`, and the person signs in again and lands in the company.
+
+Who is an owner comes from the settings, not from sign-in: a person whose
+e-mail address is in `access.owners` (compared without regard to case) may
+do everything (`*:read`, `*:write` and `*:manage`, all with range `all`).
+Everybody else is a member: they may read everything (`*:read` with range
+`all`), change only what they made (`*:write` with range `own`), manage
+nothing, and see only their own usage (`usage:read` with range `own`). A
+change of `access.owners` counts at once, without a new sign-in.
+Conversations and schedules stay private to the person who started them,
+even for owners.
 
 Without `login`, only backends with the API key can call `/v1`. They send
 `Authorization: Bearer <key>`, `X-Tenant-ID`, optionally `X-Subject-ID` to act

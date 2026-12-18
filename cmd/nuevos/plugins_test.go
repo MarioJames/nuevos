@@ -48,7 +48,7 @@ const manifestHead = `{"$schema":"https://agent-plugins.org/schemas/1.1.0/plugin
 // never anything with plugins itself.
 func TestAppOfPlugin(t *testing.T) {
 	const model = "http://127.0.0.1:1"
-	do, _ := peopleWith(t, fmt.Appendf(nil, `{"runs":{"models":{"m":{"base_url":%q,"api_key_secret":"k"}}},"access":{},
+	do, _ := peopleWith(t, fmt.Appendf(nil, `{"runs":{"models":{"m":{"base_url":%q,"api_key_secret":"k"}}},"access":{"owners":["ann@example.com"]},
 		"knowledge":{"embedding":{"base_url":%q,"api_key_secret":"k","model":"e"}},"plugins":{}}`, model, model))
 	install := func(ext string, head ...string) (int, string) {
 		body, kind := upload(t, map[string]string{"plugin.json": manifestHead + `"name":"crm","extensions":{"io.github.mariojames.nuevos":` + ext + `}}`})
@@ -103,7 +103,7 @@ func TestAppOfPlugin(t *testing.T) {
 		t.Errorf("me as the app with a narrowing key: %v", can)
 	}
 	if code, b := do("bob", "GET", "/v1/knowledge/files", "", "X-Tenant-ID", "w-bob", "X-Nuevos-App", "crm"); code != 403 {
-		t.Errorf("the app in Bob's workspace: %d %s", code, b)
+		t.Errorf("the app in another workspace: %d %s", code, b)
 	}
 
 	// An update that asks for more stops the app until somebody agrees again.
@@ -196,12 +196,12 @@ func TestCompanyPlugin(t *testing.T) {
 		fmt.Fprintf(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":%q,"arguments":"%s"}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n", tool, arguments)
 	}))
 	defer model.Close()
-	do, database := peopleWith(t, fmt.Appendf(nil, `{"platform":{"allow_networks":["127.0.0.0/8"]},"runs":{"models":{"m":{"base_url":%q,"api_key_secret":"k"}}},"access":{},
+	do, database := peopleWith(t, fmt.Appendf(nil, `{"platform":{"allow_networks":["127.0.0.0/8"]},"runs":{"models":{"m":{"base_url":%q,"api_key_secret":"k"}}},"access":{"owners":["ann@example.com"]},
 		"plugins":{"dir":%q,"allow":{"docs":["t"]}}}`, model.URL, dir))
 	url = database
 
-	// run returns what the model was sent.
-	workspace := func(who string) string { return map[string]string{"ann": "t", "bob": "w-bob"}[who] }
+	// run returns what the model was sent. Ann and Bob are in the one company.
+	workspace := func(who string) string { return map[string]string{"ann": "t", "bob": "t"}[who] }
 	run := func(who, text string, head ...string) []string {
 		t.Helper()
 		mu.Lock()
@@ -232,11 +232,14 @@ func TestCompanyPlugin(t *testing.T) {
 	if code, b := do("ann", "DELETE", "/v1/plugins/items/docs", ""); code < 400 {
 		t.Fatalf("Ann removed a plugin of the company: %d %s", code, b)
 	}
-	if code, b := do("bob", "GET", "/v1/plugins/items", "", "X-Tenant-ID", "w-bob"); code != 200 || strings.Contains(b, "docs") {
-		t.Fatalf("Bob's plugins: %d %s", code, b)
+	if code, b := do("bob", "GET", "/v1/plugins/items", "", "X-Tenant-ID", "w-bob"); code != 403 || !strings.Contains(b, "not_a_member") {
+		t.Fatalf("plugins in another workspace: %d %s", code, b)
 	}
-	if sent := run("bob", "hi"); strings.Contains(sent[0], "plugins__") {
-		t.Fatalf("Bob's tools: %v", sent)
+	if code, b := do("bob", "GET", "/v1/plugins/items", ""); code != 200 || !strings.Contains(b, `"company":true`) {
+		t.Fatalf("Bob's plugins in the company: %d %s", code, b)
+	}
+	if sent := run("bob", "hi"); !strings.Contains(sent[0], "plugins__docs__read") {
+		t.Fatalf("Bob's tools in the company: %v", sent)
 	}
 
 	sent := run("ann", "USE_TOOL")

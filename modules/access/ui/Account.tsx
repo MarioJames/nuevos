@@ -26,7 +26,8 @@ export default function Account() {
           items={[
             { children: data.name, key: 'name', label: t('name') },
             { children: data.email || '--', key: 'email', label: t('email') },
-            { children: data.workspace, key: 'workspace', label: t('workspace') },
+            { children: data.company, key: 'company', label: t('company') },
+            { children: data.role === 'owner' ? t('role.owner') : t('role.member'), key: 'role', label: t('role') },
           ]}
         />
       </Flexbox>

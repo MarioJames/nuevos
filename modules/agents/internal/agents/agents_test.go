@@ -52,8 +52,11 @@ func (r *fakeRunner) checked() string {
 
 type fakeAccess struct{}
 
-func (fakeAccess) Grants(context.Context, string, string) (server.Grants, error) {
-	return server.Grants{"*:read": server.Own, "*:write": server.Own}, nil
+func (fakeAccess) Grants(_ context.Context, _, subject string) (server.Grants, error) {
+	if subject == "boss" {
+		return server.Grants{"*:read": server.All, "*:write": server.All, "*:manage": server.All}, nil
+	}
+	return server.Grants{"*:read": server.All, "*:write": server.Own}, nil
 }
 func (fakeAccess) Name(_ context.Context, subject string) (string, error) { return subject, nil }
 
@@ -199,7 +202,7 @@ func TestAgents(t *testing.T) {
 		t.Fatalf("create: %d %s", code, raw)
 	}
 	a := decodeAgent(t, raw)
-	if a.ID != "a_first" || a.Name != "First" || a.Model != "m1" || len(a.Toolsets) != 2 || len(a.Plugins) != 1 || a.Plugins[0] != "github" || len(a.Questions) != 1 || a.CreatedAt.IsZero() || a.Plugin != "" {
+	if a.ID != "a_first" || a.Name != "First" || a.Model != "m1" || len(a.Toolsets) != 2 || len(a.Plugins) != 1 || a.Plugins[0] != "github" || len(a.Questions) != 1 || a.CreatedAt.IsZero() || a.Plugin != "" || a.CreatedBy != "ann" {
 		t.Fatalf("created: %+v", a)
 	}
 	checked := runner.checked()
@@ -249,16 +252,16 @@ func TestAgents(t *testing.T) {
 		t.Errorf("empty fields were not skipped: %s", checked)
 	}
 
-	// Another person sees and changes nothing.
-	if code, raw := do(t, base, "GET", "/v1/agents/items/a_first", "bob", ""); code != 404 {
+	// Another person reads every agent, but changes only their own.
+	if code, raw := do(t, base, "GET", "/v1/agents/items/a_first", "bob", ""); code != 200 || decodeAgent(t, raw).Name != "Renamed" || decodeAgent(t, raw).CreatedBy != "ann" {
 		t.Errorf("bob get: %d %s", code, raw)
 	}
 	l, _ = list(t, base, "bob", "/v1/agents/items")
-	if l.Total != 1 || l.Items[0].ID != "default" {
+	if l.Total != 3 || l.Items[0].ID != "default" || l.Items[1].ID != "a_first" || l.Items[2].ID != "a_second" {
 		t.Errorf("bob list: %+v", l)
 	}
-	if code, raw := do(t, base, "PUT", "/v1/agents/items/a_first", "bob", bodyOf(t, validBody("Stolen"))); code != 409 {
-		t.Errorf("bob put: %d %s, want 409", code, raw)
+	if code, raw := do(t, base, "PUT", "/v1/agents/items/a_first", "bob", bodyOf(t, validBody("Stolen"))); code != 404 {
+		t.Errorf("bob put: %d %s, want 404", code, raw)
 	}
 	if code, raw := do(t, base, "DELETE", "/v1/agents/items/a_first", "bob", ""); code != 404 {
 		t.Errorf("bob delete: %d %s, want 404", code, raw)
@@ -266,10 +269,24 @@ func TestAgents(t *testing.T) {
 	if code, raw := do(t, base, "GET", "/v1/agents/items/a_first", "ann", ""); code != 200 || decodeAgent(t, raw).Name != "Renamed" {
 		t.Errorf("ann after bob: %d %s", code, raw)
 	}
-	if _, err := svc.Agent(ctx, server.Identity{Tenant: "t", Subject: "bob"}, "a_first"); err == nil {
-		t.Error("bob offer: no error")
-	} else if e, ok := err.(*server.Error); !ok || e.Status != 404 {
-		t.Errorf("bob offer: %v, want a 404", err)
+	if offer, err := svc.Agent(ctx, server.Identity{Tenant: "t", Subject: "bob"}, "a_first"); err != nil || !strings.Contains(string(offer), `"system":""`) {
+		t.Errorf("bob offer: %s %v", offer, err)
+	}
+
+	// An owner changes and deletes any agent; the creator stays who they were.
+	if code, raw := do(t, base, "PUT", "/v1/agents/items/a_second", "boss", bodyOf(t, validBody("ByOwner"))); code != 200 {
+		t.Fatalf("boss put: %d %s", code, raw)
+	} else if a = decodeAgent(t, raw); a.Name != "ByOwner" || a.CreatedBy != "ann" {
+		t.Fatalf("boss put agent: %+v", a)
+	}
+	if code, raw := do(t, base, "PUT", "/v1/agents/items/a_third", "ann", bodyOf(t, validBody("Third"))); code != 200 {
+		t.Fatalf("create third: %d %s", code, raw)
+	}
+	if code, raw := do(t, base, "DELETE", "/v1/agents/items/a_third", "boss", ""); code != 204 {
+		t.Fatalf("boss delete: %d %s", code, raw)
+	}
+	if code, _ := do(t, base, "GET", "/v1/agents/items/a_third", "ann", ""); code != 404 {
+		t.Errorf("ann get after boss delete: %d, want 404", code)
 	}
 
 	// A backend sees every agent of the tenant.
@@ -484,9 +501,9 @@ func TestPluginAgents(t *testing.T) {
 		t.Fatalf("colon id was stored: %d", code)
 	}
 
-	// Another person and a backend see the plugin agents too.
+	// Another person and a backend see every agent too.
 	l, _ = list(t, base, "bob", "/v1/agents/items")
-	if l.Total != 4 || len(l.Items) != 4 || l.Items[0].ID != "default" || l.Items[1].ID != "demo:helper" {
+	if l.Total != 5 || len(l.Items) != 5 || l.Items[0].ID != "default" || l.Items[1].ID != "a_mine" || l.Items[2].ID != "demo:helper" {
 		t.Fatalf("bob list: %+v", l)
 	}
 	l, _ = list(t, base, "", "/v1/agents/items")

@@ -37,10 +37,15 @@ func (r *Range) UnmarshalText(b []byte) error {
 // stands for every module, so a new module fits into the existing roles.
 type Grants map[string]Range
 
-// Can adds up: a grant never takes away what another one gives.
+// Can gives the range of one permission. A grant for the permission itself
+// wins over the wildcard grant for its verb, so one module can be narrower
+// than the rest: a member reads everything, but only their own usage.
 func (g Grants) Can(permission string) Range {
+	if r, ok := g[permission]; ok {
+		return r
+	}
 	_, verb, _ := strings.Cut(permission, ":")
-	return max(g[permission], g["*:"+verb])
+	return g["*:"+verb]
 }
 
 // verbs are all there is. read: see it. write: create and change content.

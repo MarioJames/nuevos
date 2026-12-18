@@ -43,6 +43,9 @@ type Agent struct {
 }
 
 type Summary struct {
+	// Scope is "own" when the numbers cover only the caller, and "all"
+	// when they cover the whole tenant.
+	Scope  string  `json:"scope"`
 	Total  Total   `json:"total"`
 	Days   []Day   `json:"days" nullable:"false"`
 	Models []Model `json:"models" nullable:"false"`
@@ -96,10 +99,20 @@ func (s *Service) summaryResponse(ctx context.Context, me *server.Caller, in *su
 		return Summary{}, server.Invalid("the range can have at most 366 days")
 	}
 	subject := me.Owner
-	if subject == "" && in.Mine {
-		subject = me.Subject
+	scope := "all"
+	if subject != "" {
+		scope = "own"
 	}
-	return s.summary(ctx, me.Tenant, subject, from, to)
+	if subject == "" && in.Mine && me.Subject != "" {
+		subject = me.Subject
+		scope = "own"
+	}
+	out, err := s.summary(ctx, me.Tenant, subject, from, to)
+	if err != nil {
+		return Summary{}, err
+	}
+	out.Scope = scope
+	return out, nil
 }
 
 func (s *Service) summary(ctx context.Context, tenant, subject string, from, to time.Time) (Summary, error) {

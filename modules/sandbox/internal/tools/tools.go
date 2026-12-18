@@ -87,7 +87,7 @@ func (t *Toolset) Tools(context.Context, module.Scope) ([]module.Tool, error) {
 			Name:        toolRun,
 			Description: "Run a bash command in /work. " + deliver + " " + where + " Returns exit_code, stdout and stderr; each output is cut to 30,000 characters in the middle when longer. A timeout is an answer with timed_out true and exit_code -1, not an error.",
 			Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"command":{"type":"string","description":"The bash command to run in /work"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"description":"How long the command may run, in seconds; 60 by default"}},"required":["command"]}`),
-			Needs:       "write",
+			Needs:       "write", Owned: true,
 		},
 		{
 			Name:        toolRead,
@@ -99,19 +99,19 @@ func (t *Toolset) Tools(context.Context, module.Scope) ([]module.Tool, error) {
 			Name:        toolWrite,
 			Description: "Write text to a file in the sandbox, creating parent directories. Paths are relative to /work unless absolute. Use the run tool or python3 for binary files. " + deliver,
 			Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string","description":"File to write, relative to /work or absolute"},"content":{"type":"string","description":"The full text content"}},"required":["path","content"]}`),
-			Needs:       "write",
+			Needs:       "write", Owned: true,
 		},
 		{
 			Name:        toolEdit,
 			Description: "Replace exact text in a file. Paths are relative to /work unless absolute; files of plugins are under " + module.PluginRoot + ". By default old must occur exactly once; with all true every occurrence is replaced. Errors say how often old was found. " + deliver,
 			Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string","description":"File to edit, relative to /work or absolute"},"old":{"type":"string","description":"The exact text to replace"},"new":{"type":"string","description":"The text to put in its place"},"all":{"type":"boolean","description":"Replace every occurrence instead of requiring exactly one"}},"required":["path","old","new"]}`),
-			Needs:       "write",
+			Needs:       "write", Owned: true,
 		},
 		{
 			Name:        toolExport,
 			Description: "Send files from the sandbox to the person. " + deliver + " At most 10 files, each at most 20 MB. Returns the files as {\"files\":[{id,name,type,size}]}. " + where,
 			Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Files in the sandbox, relative to /work or absolute; at most 10"}},"required":["paths"]}`),
-			Needs:       "write",
+			Needs:       "write", Owned: true,
 		},
 	}, nil
 }

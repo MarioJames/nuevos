@@ -33,6 +33,7 @@ type Agent struct {
 	Collections  []string  `json:"collections"`
 	Questions    []string  `json:"questions" nullable:"false"`
 	Plugin       string    `json:"plugin" nullable:"false"`
+	CreatedBy    string    `json:"created_by"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
@@ -115,9 +116,9 @@ func (s *Service) findPluginAgent(ctx context.Context, tenant, id string) (modul
 	return module.PluginAgent{}, false, nil
 }
 
-const agentSelect = `SELECT id, name, color, description, instructions, model, toolsets, plugins, collections, questions, '' AS plugin, created_at FROM agents.agents`
+const agentSelect = `SELECT id, name, color, description, instructions, model, toolsets, plugins, collections, questions, '' AS plugin, created_by, created_at FROM agents.agents`
 
-// A person sees only their own agents. A backend (no subject) sees all of them.
+// An empty owner sees every agent of the tenant; otherwise only that person's.
 func (s *Service) get(ctx context.Context, tenant, subject, id string) (Agent, error) {
 	if id == defaultID {
 		return defaultAgent(), nil
@@ -369,7 +370,9 @@ func (s *Service) put(ctx context.Context, me *server.Caller, in *putAgent) (Age
 		}
 	case err != nil:
 		return Agent{}, err
-	case me.Subject == "" && owner != "": // it stays the person's
+	case me.Owner != "" && owner != me.Owner:
+		return Agent{}, server.NotFound("agent")
+	default: // an existing agent keeps its creator, also when an owner changes it
 		creator = owner
 	}
 	runner, ok := s.runner()
@@ -393,7 +396,7 @@ func (s *Service) put(ctx context.Context, me *server.Caller, in *putAgent) (Age
 	if tag.RowsAffected() == 0 {
 		return Agent{}, server.Conflict("this id is taken")
 	}
-	return s.get(ctx, me.Tenant, me.Subject, in.ID)
+	return s.get(ctx, me.Tenant, me.Owner, in.ID)
 }
 
 func (s *Service) remove(ctx context.Context, me *server.Caller, id string) error {
@@ -404,7 +407,7 @@ func (s *Service) remove(ctx context.Context, me *server.Caller, id string) erro
 		return server.Conflict("plugin agents cannot be changed")
 	}
 	tag, err := s.DB.Exec(ctx, `DELETE FROM agents.agents WHERE tenant = $1 AND id = $2 AND ($3 = '' OR created_by = $3)`,
-		me.Tenant, id, me.Subject)
+		me.Tenant, id, me.Owner)
 	if err != nil {
 		return err
 	}
@@ -434,7 +437,7 @@ func (s *Service) Agent(ctx context.Context, by server.Identity, id string) (jso
 		}{a.System, nil}
 		return json.Marshal(out)
 	}
-	a, err := s.get(ctx, by.Tenant, by.Subject, id)
+	a, err := s.get(ctx, by.Tenant, "", id)
 	if err != nil {
 		return nil, err
 	}

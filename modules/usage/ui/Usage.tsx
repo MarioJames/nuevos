@@ -24,6 +24,7 @@ interface Agent extends Counts {
 }
 
 interface Summary {
+  scope: string;
   total: Counts;
   days: Day[];
   models: Model[];
@@ -254,7 +255,7 @@ export default function Usage() {
             value={String(days)}
           />
         }
-        description={t('description')}
+        description={data.scope === 'own' ? t('description.own') : t('description.all')}
         title={t('title')}
       />
       <div className={styles.cards}>

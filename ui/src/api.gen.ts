@@ -605,6 +605,7 @@ export interface components {
             color: string;
             /** Format: date-time */
             created_at: string;
+            created_by: string;
             description: string;
             id: string;
             instructions: string;
@@ -973,9 +974,10 @@ export interface components {
             title: string;
         };
         PeopleProfile: {
+            company: string;
             email: string;
             name: string;
-            workspace: string;
+            role: string;
         };
         ServiceBody: {
             title: string;
@@ -1051,6 +1053,7 @@ export interface components {
             agents: components["schemas"]["UsageAgent"][];
             days: components["schemas"]["UsageDay"][];
             models: components["schemas"]["UsageModel"][];
+            scope: string;
             total: components["schemas"]["UsageTotal"];
         };
         UsageTotal: {

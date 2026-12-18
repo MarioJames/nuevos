@@ -34,10 +34,10 @@ type listAgents struct {
 
 func (s *Service) Routes(api *server.Group) {
 	server.Handle(api, "GET /items", "read", func(ctx context.Context, me *server.Caller, in *listAgents) (server.List[Agent], error) {
-		return s.list(ctx, me.Tenant, me.Subject, in.Search, in.Page)
+		return s.list(ctx, me.Tenant, me.Owner, in.Search, in.Page)
 	}, server.Owned)
 	server.Handle(api, "GET /items/{id}", "read", func(ctx context.Context, me *server.Caller, in *one) (Agent, error) {
-		return s.get(ctx, me.Tenant, me.Subject, in.ID)
+		return s.get(ctx, me.Tenant, me.Owner, in.ID)
 	}, server.Owned)
 	server.Handle(api, "PUT /items/{id}", "write", func(ctx context.Context, me *server.Caller, in *putAgent) (Agent, error) {
 		return s.put(ctx, me, in)
