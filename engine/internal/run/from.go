@@ -47,7 +47,7 @@ func (e *Engine) history(ctx context.Context, cfg Config, from From) ([]draft, e
 				d.Replay = nil
 			}
 			out = append(out, draft{ev.Type, d})
-		case userEvent, toolEvent, compactEvent, noticeEvent:
+		case userEvent, toolEvent, compactEvent, noticeEvent, goalCheckEvent:
 			out = append(out, draft{ev.Type, ev.Data})
 		case deferredEvent: // its approval stays with the other run
 			var d deferredData

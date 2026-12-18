@@ -104,11 +104,33 @@ func TestTools(t *testing.T) {
 	if where != wantWhere {
 		t.Fatalf("where = %q, want %q", where, wantWhere)
 	}
+	var briefer module.Briefer = &Toolset{}
+	brief, err := briefer.Brief(context.Background(), module.Scope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		where, deliver, "sandbox__export", "before the final answer", "without asking first",
+		"verbatim", "filenames", "sheet", "slide titles", "column", "header", "formats",
+		"recalculate", "soffice --headless --convert-to xlsx/pdf", "data_only=True",
+		"#NAME?", "#REF!", "#VALUE!", "#DIV/0!", "#N/A", "FILTER", "XLOOKUP",
+	} {
+		if !strings.Contains(brief, want) {
+			t.Errorf("Brief does not contain %q: %q", want, brief)
+		}
+	}
 	list, err := (&Toolset{}).Tools(context.Background(), module.Scope{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{"run": "write", "read": "read", "write": "write", "edit": "write", "export": "write"}
+	wantDesc := map[string]string{
+		"run":    "Run a bash command in /work. Returns exit_code, stdout and stderr (each cut to 30,000 characters in the middle if longer). A timeout returns timed_out true and exit_code -1, not an error.",
+		"read":   "Read a text file with line numbers (paths relative to /work unless absolute; plugin files live under " + module.PluginRoot + "). Reports binary files instead of printing raw bytes.",
+		"write":  "Write UTF-8 text to a file (relative to /work unless absolute), creating parent directories. Use run or python3 for binary files.",
+		"edit":   "Replace exact text in a file (relative to /work unless absolute). By default old must match once; set all true to replace every match.",
+		"export": "Deliver up to 10 files (each <= 20 MB) from /work or absolute sandbox paths to the person. Returns {\"files\":[{id,name,type,size}]}.",
+	}
 	if len(list) != len(want) {
 		t.Fatalf("got %d tools, want %d", len(list), len(want))
 	}
@@ -144,8 +166,14 @@ func TestTools(t *testing.T) {
 		if !strings.Contains(tool.Description, "/work") {
 			t.Errorf("%s does not mention /work", tool.Name)
 		}
-		if changes := tool.Name != "read"; strings.Contains(tool.Description, deliver) != changes {
-			t.Errorf("%s: the rule about export is there = %v, want %v", tool.Name, !changes, changes)
+		if tool.Description != wantDesc[tool.Name] {
+			t.Errorf("%s description = %q, want %q", tool.Name, tool.Description, wantDesc[tool.Name])
+		}
+		if strings.Contains(tool.Description, where) {
+			t.Errorf("%s duplicates the where block", tool.Name)
+		}
+		if strings.Contains(tool.Description, deliver) {
+			t.Errorf("%s duplicates the deliver block", tool.Name)
 		}
 	}
 }

@@ -156,6 +156,33 @@ func TestMaxConcurrent(t *testing.T) {
 	}
 }
 
+func TestGoalCheck(t *testing.T) {
+	models := `"models":{"a":{"base_url":"http://x","api_key_secret":"k"}}`
+	for _, want := range []string{"", "auto", "always", "off"} {
+		t.Run("valid "+want, func(t *testing.T) {
+			section := json.RawMessage(`{"goal_check":"` + want + `",` + models + `}`)
+			c, err := Load(context.Background(), section, secrets{"k": "v"})
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if c.GoalCheck != want {
+				t.Errorf("GoalCheck = %q, want %q", c.GoalCheck, want)
+			}
+		})
+	}
+	c, err := Load(context.Background(), json.RawMessage(`{`+models+`}`), secrets{"k": "v"})
+	if err != nil {
+		t.Fatalf("Load without goal_check: %v", err)
+	}
+	if c.GoalCheck != "" {
+		t.Errorf("GoalCheck without the setting = %q, want empty", c.GoalCheck)
+	}
+	section := json.RawMessage(`{"goal_check":"sometimes",` + models + `}`)
+	if _, err := Load(context.Background(), section, secrets{"k": "v"}); err == nil || !strings.Contains(err.Error(), "goal_check") || !strings.Contains(err.Error(), "sometimes") {
+		t.Errorf("invalid goal_check: err = %v, want a mention of goal_check and sometimes", err)
+	}
+}
+
 func TestSmallModel(t *testing.T) {
 	models := `"models":{"big":{"base_url":"http://x","api_key_secret":"k"},"tiny":{"base_url":"http://x","api_key_secret":"k"}}`
 	c, err := Load(context.Background(), json.RawMessage(`{"small_model":"tiny",`+models+`}`), secrets{"k": "v"})

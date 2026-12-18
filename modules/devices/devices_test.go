@@ -509,11 +509,25 @@ func TestToolsOfferedOnlyForAPerson(t *testing.T) {
 	if err != nil || len(tools) != 5 {
 		t.Fatalf("ann tools: %v %v", tools, err)
 	}
+	briefer, ok := e.tools.(module.Briefer)
+	if !ok {
+		t.Fatal("devices toolset does not implement module.Briefer")
+	}
+	if brief, err := briefer.Brief(context.Background(), e.scope("", "", "")); err != nil || brief != "" {
+		t.Fatalf("backend brief: %q %v, want empty", brief, err)
+	}
+	brief, err := briefer.Brief(context.Background(), e.scope("ann", "", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(brief, "person's own computer") || !strings.Contains(brief, "devices__list") {
+		t.Errorf("brief does not say what devices tools work on: %q", brief)
+	}
 	byName := map[string]module.Tool{}
 	for _, tool := range tools {
 		byName[tool.Name] = tool
-		if !strings.Contains(tool.Description, "person's own computer") || !strings.Contains(tool.Description, "list") {
-			t.Errorf("tool %s does not say what it works on: %q", tool.Name, tool.Description)
+		if strings.Contains(tool.Description, brief) {
+			t.Errorf("tool %s duplicates brief in description: %q", tool.Name, tool.Description)
 		}
 	}
 	check := func(name, needs string, changes, repeatable bool) {

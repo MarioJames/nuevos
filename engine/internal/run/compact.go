@@ -16,6 +16,8 @@ const (
 		"The user's most recent instruction is the one in force: state it exactly, and where it contradicts earlier ones, " +
 		"say that it replaced them. Open work is only what the user still wants and is not finished: " +
 		"never list a finished, abandoned or replaced task as open. " +
+		"Preserve the active goal (if any) and every exact acceptance or formatting constraint, including filenames, headers, schemas, units and limits. " +
+		"Record which files were created or modified in /work and whether each has been exported to the person yet. " +
 		"Write only the summary, in the language of the conversation."
 )
 
@@ -60,8 +62,12 @@ func (e *Engine) compact(ctx context.Context, s *session) error {
 // writes it when one is set, with the history encoded for its protocol; the
 // run's own model writes it otherwise, as before.
 func (e *Engine) summarise(ctx context.Context, s *session, n int) (llm.Reply, error) {
+	prompt := summaryPrompt
+	if s.cfg.Goal != "" {
+		prompt += "\n\nThe active goal for this run, which the summary must keep:\n" + s.cfg.Goal
+	}
 	if e.Small == "" {
-		ask := s.proto.Encode(llm.Message{Role: userEvent, Content: summaryPrompt})
+		ask := s.proto.Encode(llm.Message{Role: userEvent, Content: prompt})
 		return e.call(ctx, s, llm.Request{
 			System: s.cfg.System, Messages: append(s.messages(n), ask), Tools: s.tools, NoTools: true,
 		}, func(string) {})
@@ -70,7 +76,7 @@ func (e *Engine) summarise(ctx context.Context, s *session, n int) (llm.Reply, e
 	if !ok {
 		return llm.Reply{}, &failure{Error{"compaction_failed", "the small model is not configured"}}
 	}
-	ask := model.Protocol.Encode(llm.Message{Role: userEvent, Content: summaryPrompt})
+	ask := model.Protocol.Encode(llm.Message{Role: userEvent, Content: prompt})
 	return e.callModel(ctx, e.Small, model, llm.Request{
 		System:   s.cfg.System,
 		Messages: append(s.messagesFor(n, model.Protocol), ask),

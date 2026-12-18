@@ -304,3 +304,33 @@ func TestReadOtherContentTypes(t *testing.T) {
 		t.Errorf("missing page: got %v, want a 404 error", err)
 	}
 }
+
+func TestSearchDescriptionGuidesFollowUp(t *testing.T) {
+	tools, err := (&Toolset{}).Tools(context.Background(), module.Scope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var search module.Tool
+	for _, tool := range tools {
+		if tool.Name == "search" {
+			search = tool
+		}
+	}
+	if search.Name == "" {
+		t.Fatal("the toolset has no search tool")
+	}
+	for _, part := range []string{
+		"web__read",
+		"truncated",
+		"multi-hop",
+		"5xx",
+		"timeout",
+		"retry once",
+		"rephrased query",
+		"alternative source",
+	} {
+		if !strings.Contains(search.Description, part) {
+			t.Errorf("search description does not contain %q: %q", part, search.Description)
+		}
+	}
+}

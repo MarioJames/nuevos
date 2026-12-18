@@ -38,7 +38,7 @@ func Open(ctx context.Context, db *pgxpool.Pool, who *server.Server, config json
 	st.Publish = func(ctx context.Context, tx pgx.Tx, tenant string, s module.RunStatus) error {
 		return publish(ctx, tx, "runs.status", tenant, s)
 	}
-	e := run.NewEngine(st, run.Options{Models: cfg.Models, Default: cfg.Default, Small: cfg.Small, Toolsets: toolsets, Rights: who.Rights, Publish: publish})
+	e := run.NewEngine(st, run.Options{Models: cfg.Models, Default: cfg.Default, Small: cfg.Small, GoalCheck: cfg.GoalCheck, Toolsets: toolsets, Rights: who.Rights, Publish: publish})
 	handler := api.New(st, e, who, offers)
 	who.Permissions = append(who.Permissions, Name+":read", Name+":write")
 	return handler, func() {

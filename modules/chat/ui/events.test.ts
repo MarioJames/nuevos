@@ -223,6 +223,23 @@ describe('fold', () => {
     expect(f.plan).toEqual([{ state: 'done', title: 'One' }]);
   });
 
+  test('goal_check advances the sequence, clears live text and adds no user item', () => {
+    const events = [user(1), ev(undefined, 'delta', { text: 'draft' }), ev(2, 'goal_check', {})];
+    const f = fold(events);
+    expect(f.lastSeq).toBe(2);
+    expect(f.items.map((i) => i.kind)).toEqual(['user', 'answer']);
+    const item = f.items[1];
+    if (item.kind !== 'answer') throw new Error('no answer');
+    expect(item.answer.streaming).toBe('');
+    const continued = fold([...events, ev(3, 'assistant', { content: 'continued' })]);
+    expect(continued.lastSeq).toBe(3);
+    expect(continued.items.map((i) => i.kind)).toEqual(['user', 'answer']);
+    const answer = continued.items[1];
+    if (answer.kind !== 'answer') throw new Error('no answer');
+    expect(answer.answer.text).toBe('continued');
+    expect(answer.answer.streaming).toBe('');
+  });
+
   test('compact keeps the earlier messages and adds a marker', () => {
     const f = fold([user(1, 'old'), ev(2, 'assistant', { content: 'old answer' }), ev(3, 'compact', { summary: 'sum', messages: 2 }), user(4, 'new')]);
     expect(f.items.map((i) => i.kind)).toEqual(['user', 'answer', 'compact', 'user']);

@@ -22,13 +22,23 @@ const (
 	toolEdit  = "edit"
 )
 
-// where stands in every tool. It says what these tools are not: they work on
-// the person's own computer, not in a sandbox.
-const where = "This is the person's own computer, not a sandbox: paths and commands are of that machine and its system, " +
-	"and commands run with the person's own rights on it. Use the list tool first to see which devices are online and their system. " +
-	"Prefer read, write and edit for files; use run only for commands."
+// where is the brief of this toolset. It says what these tools are not: they
+// work on the person's own computer, not in a sandbox.
+const where = "These tools work on the person's own computer, not in a sandbox: paths and commands are of that machine and its system, " +
+	"and commands run with the person's own rights on it. Call devices__list first to see which devices are online and their system (os/arch). " +
+	"Prefer devices__read, devices__write and devices__edit for files; use devices__run only for commands."
 
 const deviceParam = `"device":{"type":"string","description":"Name or id of one of the person's devices; use list to see them"}`
+
+var _ module.Briefer = (*Service)(nil)
+
+// Brief tells the model where these tools work before it starts.
+func (s *Service) Brief(_ context.Context, sc module.Scope) (string, error) {
+	if sc.Subject == "" {
+		return "", nil
+	}
+	return where, nil
+}
 
 // run, write and edit are Repeatable although they change things: a repeated
 // call has the same id, finds the existing call row and waits for its result
@@ -41,31 +51,31 @@ func (s *Service) Tools(_ context.Context, sc module.Scope) ([]module.Tool, erro
 	return []module.Tool{
 		{
 			Name:        toolList,
-			Description: "List the computers the person has paired, with their name, id, system (os/arch) and whether each is online. Use this first to see which device to work on. " + where,
+			Description: "List the computers the person has paired, with their name, id, system (os/arch) and whether each is online.",
 			Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`),
 			Needs:       "read", Owned: true, Repeatable: true,
 		},
 		{
 			Name:        toolRun,
-			Description: "Run a command on one of the person's devices. The answer is the command's output, then a line [exit code N]; output over 30,000 bytes is cut in the middle. " + where,
+			Description: "Run a command on one of the person's devices. The answer is the command's output, then a line [exit code N]; output over 30,000 bytes is cut in the middle.",
 			Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{` + deviceParam + `,"command":{"type":"string","description":"The command to run on that machine"},"cwd":{"type":"string","description":"Working directory on that machine; absolute or starting with ~"},"timeout_ms":{"type":"integer","minimum":1,"maximum":600000,"description":"How long the command may run, in milliseconds; 120000 by default"}},"required":["device","command"]}`),
 			Needs:       "write", Owned: true, Changes: true, Repeatable: true,
 		},
 		{
 			Name:        toolRead,
-			Description: "Read a text file on one of the person's devices, with line numbers as cat -n prints them. Paths are absolute or start with ~; a relative path is taken relative to the person's home directory on that machine. Output over 30,000 bytes is cut in the middle. " + where,
+			Description: "Read a text file on one of the person's devices, with line numbers as cat -n prints them; output over 30,000 bytes is cut in the middle. Paths are absolute or start with ~, else they are relative to the person's home directory on that machine.",
 			Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{` + deviceParam + `,"path":{"type":"string","description":"File to read on that machine; absolute, starting with ~, or relative to the home directory"},"offset":{"type":"integer","minimum":1,"description":"First line to read, 1-based; 1 by default"},"limit":{"type":"integer","minimum":1,"description":"How many lines to read; 2000 by default"}},"required":["device","path"]}`),
 			Needs:       "read", Owned: true, Repeatable: true,
 		},
 		{
 			Name:        toolWrite,
-			Description: "Write text to a file on one of the person's devices, creating missing parent directories. Paths are absolute or start with ~; a relative path is taken relative to the person's home directory on that machine. " + where,
+			Description: "Write text to a file on one of the person's devices, creating missing parent directories. Paths are absolute or start with ~, else they are relative to the person's home directory on that machine.",
 			Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{` + deviceParam + `,"path":{"type":"string","description":"File to write on that machine; absolute, starting with ~, or relative to the home directory"},"content":{"type":"string","description":"The full text content"}},"required":["device","path","content"]}`),
 			Needs:       "write", Owned: true, Changes: true, Repeatable: true,
 		},
 		{
 			Name:        toolEdit,
-			Description: "Replace exact text in a file on one of the person's devices. The old text must occur exactly once; errors say how often it was found. Paths are absolute or start with ~; a relative path is taken relative to the person's home directory on that machine. " + where,
+			Description: "Replace exact text in a file on one of the person's devices; old must occur exactly once, and errors say how often it was found. Paths are absolute or start with ~, else they are relative to the person's home directory on that machine.",
 			Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{` + deviceParam + `,"path":{"type":"string","description":"File to edit on that machine; absolute, starting with ~, or relative to the home directory"},"old":{"type":"string","description":"The exact text to replace"},"new":{"type":"string","description":"The text to put in its place"}},"required":["device","path","old","new"]}`),
 			Needs:       "write", Owned: true, Changes: true, Repeatable: true,
 		},

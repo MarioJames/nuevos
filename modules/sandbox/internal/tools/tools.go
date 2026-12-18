@@ -39,11 +39,16 @@ const where = "Files that the person sent are in /work. Files of plugins are in 
 	"node with pptxgenjs and tsx; LibreOffice (soffice --headless --convert-to pdf), pandoc, " +
 	"poppler-utils (pdftotext, pdftoppm), git, gcc, make, rg, jq."
 
-// deliver stands in every tool that makes or changes files. Without it at the
-// front the model often saves a file and answers as if the person had it.
-const deliver = "The person cannot see into the sandbox: a file reaches them only through the export tool. " +
-	"When the task makes or changes a file for them, export it before the final answer, without asking first; " +
-	"a saved file, a sandbox path or a link to one gives them nothing."
+// deliver is the export contract: without it the model often saves a file
+// and answers as if the person had it.
+const deliver = "The person cannot see into /work: a file reaches them only through sandbox__export. " +
+	"Any file created or modified for them must be exported via sandbox__export before the final answer, without asking first; " +
+	"saving a file or printing a sandbox path gives them nothing."
+
+const verify = "Match the requested filenames, sheet and slide titles, column and header names, and formats verbatim. " +
+	"Before exporting a generated spreadsheet or document, recalculate formulas and inspect the evaluated or rendered result (for example LibreOffice `soffice --headless --convert-to xlsx/pdf` and openpyxl `data_only=True`) to confirm there are no `#NAME?`, `#REF!`, `#VALUE!`, `#DIV/0!`, or `#N/A` errors, and avoid Excel-365-only functions such as `FILTER` or `XLOOKUP` when classic Excel or LibreOffice formulas work."
+
+var _ module.Briefer = (*Toolset)(nil)
 
 // Toolset runs the tools of one run in that run's own sandbox session. The
 // model may call tools in parallel, but a session takes one command at a
@@ -81,35 +86,39 @@ func (t *Toolset) lock(sessionID string) (*session, func()) {
 	return s, s.mu.Unlock
 }
 
+func (t *Toolset) Brief(context.Context, module.Scope) (string, error) {
+	return where + "\n\n" + deliver + "\n\n" + verify, nil
+}
+
 func (t *Toolset) Tools(context.Context, module.Scope) ([]module.Tool, error) {
 	return []module.Tool{
 		{
 			Name:        toolRun,
-			Description: "Run a bash command in /work. " + deliver + " " + where + " Returns exit_code, stdout and stderr; each output is cut to 30,000 characters in the middle when longer. A timeout is an answer with timed_out true and exit_code -1, not an error.",
+			Description: "Run a bash command in /work. Returns exit_code, stdout and stderr (each cut to 30,000 characters in the middle if longer). A timeout returns timed_out true and exit_code -1, not an error.",
 			Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"command":{"type":"string","description":"The bash command to run in /work"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"description":"How long the command may run, in seconds; 60 by default"}},"required":["command"]}`),
 			Needs:       "write", Owned: true,
 		},
 		{
 			Name:        toolRead,
-			Description: "Read a text file with line numbers. Paths are relative to /work unless absolute; files of plugins are under " + module.PluginRoot + ". A binary file is named as such instead of its content.",
+			Description: "Read a text file with line numbers (paths relative to /work unless absolute; plugin files live under " + module.PluginRoot + "). Reports binary files instead of printing raw bytes.",
 			Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string","description":"File to read, relative to /work or absolute"},"from_line":{"type":"integer","minimum":1,"description":"First line to read; 1 by default"},"lines":{"type":"integer","minimum":1,"description":"How many lines to read; 2000 by default"}},"required":["path"]}`),
 			Needs:       "read", Repeatable: true,
 		},
 		{
 			Name:        toolWrite,
-			Description: "Write text to a file in the sandbox, creating parent directories. Paths are relative to /work unless absolute. Use the run tool or python3 for binary files. " + deliver,
+			Description: "Write UTF-8 text to a file (relative to /work unless absolute), creating parent directories. Use run or python3 for binary files.",
 			Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string","description":"File to write, relative to /work or absolute"},"content":{"type":"string","description":"The full text content"}},"required":["path","content"]}`),
 			Needs:       "write", Owned: true,
 		},
 		{
 			Name:        toolEdit,
-			Description: "Replace exact text in a file. Paths are relative to /work unless absolute; files of plugins are under " + module.PluginRoot + ". By default old must occur exactly once; with all true every occurrence is replaced. Errors say how often old was found. " + deliver,
+			Description: "Replace exact text in a file (relative to /work unless absolute). By default old must match once; set all true to replace every match.",
 			Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string","description":"File to edit, relative to /work or absolute"},"old":{"type":"string","description":"The exact text to replace"},"new":{"type":"string","description":"The text to put in its place"},"all":{"type":"boolean","description":"Replace every occurrence instead of requiring exactly one"}},"required":["path","old","new"]}`),
 			Needs:       "write", Owned: true,
 		},
 		{
 			Name:        toolExport,
-			Description: "Send files from the sandbox to the person. " + deliver + " At most 10 files, each at most 20 MB. Returns the files as {\"files\":[{id,name,type,size}]}. " + where,
+			Description: "Deliver up to 10 files (each <= 20 MB) from /work or absolute sandbox paths to the person. Returns {\"files\":[{id,name,type,size}]}.",
 			Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Files in the sandbox, relative to /work or absolute; at most 10"}},"required":["paths"]}`),
 			Needs:       "write", Owned: true,
 		},

@@ -59,11 +59,22 @@ func (c client) events(id string) []sse {
 	return parseSSE(b)
 }
 
+// echo is a fast server tool that answers at once.
+type echo struct{}
+
+func (echo) Tools(context.Context, module.Scope) ([]module.Tool, error) {
+	return []module.Tool{{Name: "echo", Needs: "read", Description: "Echo.", Parameters: json.RawMessage(`{"type":"object","properties":{}}`)}}, nil
+}
+
+func (echo) Call(context.Context, module.Scope, string, string) (string, error) {
+	return "echoed", nil
+}
+
 // A message that was accepted while the run works is never lost: not between two
 // steps, and not when it arrives while the model gives its last answer.
 func TestMessagesWhileRunning(t *testing.T) {
-	m := newFakeModel(t, callReply([3]string{"c1", "runs__plan", `{"steps":[{"title":"look","state":"doing"}]}`}), textReply("first answer"), textReply("second answer"))
-	c := newServer(t, m.URL)
+	m := newFakeModel(t, callReply([3]string{"c1", "echo__echo", `{}`}), textReply("first answer"), textReply("second answer"))
+	c := newInstance(t, testdb.New(t), m.URL, run.Options{Toolsets: map[string]module.Toolset{"echo": echo{}}})
 	ids := make(chan string, 1)
 	m.before = func(call int) {
 		id := <-ids
@@ -75,12 +86,12 @@ func TestMessagesWhileRunning(t *testing.T) {
 			c.input(id, `{"tool_results":[{"call_id":"c1","content":"x"}]}`, http.StatusConflict)
 		}
 	}
-	id := c.create(`{"toolsets":{"runs":{}},"messages":[{"role":"user","content":"hi"}]}`)
+	id := c.create(`{"toolsets":{"echo":{}},"messages":[{"role":"user","content":"hi"}]}`)
 	ids <- id
 	if v := c.waitFor(id, run.Completed); v.Output != "second answer" {
 		t.Fatalf("%+v", v)
 	}
-	if h := m.history(1); !strings.Contains(h, "note 1") || strings.Index(h, "note 1") < strings.Index(h, "sees the plan") {
+	if h := m.history(1); !strings.Contains(h, "note 1") || strings.Index(h, "note 1") < strings.Index(h, "echoed") {
 		t.Errorf("second request: %s", h)
 	}
 	if h := m.history(2); strings.Count(h, "note 1") != 1 || strings.Count(h, "note 2") != 1 || strings.Index(h, "note 2") < strings.Index(h, "first answer") {
@@ -257,7 +268,7 @@ func TestAgents(t *testing.T) {
 	if len(v.PendingApprovals) != 1 || v.PendingApprovals[0].Name != "mail__send" {
 		t.Fatalf("%+v", v)
 	}
-	if r := m.request(0); r["model"] != "real-model" || len(r["tools"].([]any)) != 4 {
+	if r := m.request(0); r["model"] != "real-model" || len(r["tools"].([]any)) != 3 {
 		t.Errorf("request: %v", r)
 	}
 	// The read ran, so the model went on while the send waits.
@@ -271,7 +282,7 @@ func TestAgents(t *testing.T) {
 	}
 	id = c.create(`{"agent":"some","toolsets":{"runs":{}},"system":"You win.","messages":[{"role":"user","content":"hi"}]}`)
 	c.waitFor(id, run.Completed)
-	if r := m.request(3); r["model"] != "small" || len(r["tools"].([]any)) != 4 || !strings.Contains(m.history(3), "You win.") {
+	if r := m.request(3); r["model"] != "small" || len(r["tools"].([]any)) != 3 || !strings.Contains(m.history(3), "You win.") {
 		t.Errorf("request: %v", r)
 	}
 }

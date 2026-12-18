@@ -295,6 +295,9 @@ export function fold(events: RawEvent[]): Folded {
         if (answer) answer.streaming = '';
         break;
       }
+      case 'goal_check':
+        // An internal engine continuation event, not shown as a user message.
+        break;
       default:
         break;
     }

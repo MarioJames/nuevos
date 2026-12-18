@@ -25,15 +25,17 @@ var protocols = map[string]llm.Protocol{
 
 // Runtime is the section "runs" with every reference resolved.
 type Runtime struct {
-	Models  map[string]llm.Model
-	Default string // the model of a run that names none
-	Small   string // the model for short requests and history summaries; "" means the default model
+	Models    map[string]llm.Model
+	Default   string // the model of a run that names none
+	Small     string // the model for short requests and history summaries; "" means the default model
+	GoalCheck string // default completion guard mode: "", "auto", "always" or "off"
 }
 
 func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) (Runtime, error) {
 	var file struct {
 		DefaultModel string `json:"default_model"`
 		SmallModel   string `json:"small_model"`
+		GoalCheck    string `json:"goal_check"`
 		Models       map[string]struct {
 			Protocol        string `json:"protocol"`
 			BaseURL         string `json:"base_url"`
@@ -114,6 +116,12 @@ func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) 
 		if _, ok := out.Models[out.Small]; !ok {
 			check("small_model", fmt.Errorf("there is no model %q", out.Small))
 		}
+	}
+	out.GoalCheck = file.GoalCheck
+	switch out.GoalCheck {
+	case "", "auto", "always", "off":
+	default:
+		check("goal_check", fmt.Errorf("unknown goal_check %q", out.GoalCheck))
 	}
 	return out, errors.Join(errs...)
 }

@@ -74,8 +74,8 @@ paths:
         toolsets; they run inside the server and are named `<name>__<tool>`. The
         `knowledge` toolset takes `{"collections":[...]}` and offers
         `knowledge__search` and `knowledge__read`. The toolset `runs` belongs to
-        the engine: `runs__plan` shows the steps of the work, and `runs__ask`
-        asks the person, whose answer is sent as the result of the call.
+        the engine: `runs__ask` asks the person, whose answer is sent as the
+        result of the call.
         `approve_tools` lists server tools that need a decision by the caller
         before every call; `approve: changes` means every tool that changes
         something. When other calls in the same answer run without approval,
@@ -331,6 +331,11 @@ paths:
           through `POST /v1/runs/{id}/input`: `{"call_id":"..."}`.
         - `compact` — stored context compaction step: `summary`, `messages`,
           `usage`.
+        - `goal_check` — stored completion guard check that found the answer
+          incomplete: `{"feedback":"...","source":"deliverable","usage":{...}}`.
+          `source` is `deliverable` for the deterministic deliverable/file
+          check or `evaluator` for the model-backed goal check; the feedback is
+          shown to the model so it can continue working.
         - `status` — stored status change; `data` contains `status` and, for a
           failed run, `error`. The run is settled on `completed`, `failed` or
           `cancelled`.
@@ -881,6 +886,24 @@ components:
           type: boolean
           default: false
           description: Return the 201 response as an event stream starting with `run`.
+        goal:
+          type: string
+          description: |
+            Explicit goal or acceptance criteria for the run. When set, the
+            completion guard checks each final answer against it before the run
+            settles.
+        goal_check:
+          type: string
+          enum:
+            - auto
+            - always
+            - off
+          description: |
+            When to guard completion of a final answer. `auto` (the default)
+            runs the deterministic deliverable check and, when a small model is
+            configured, a model-backed check after a few turns with tool calls;
+            `always` always runs the model-backed check; `off` disables the
+            guard.
     RunStatus:
       type: string
       enum:

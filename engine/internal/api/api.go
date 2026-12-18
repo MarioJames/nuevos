@@ -143,6 +143,8 @@ type createRequest struct {
 	Toolsets     map[string]json.RawMessage `json:"toolsets"` // name to grant
 	MaxTurns     int                        `json:"max_turns"`
 	Stream       bool                       `json:"stream"`
+	Goal         string                     `json:"goal"`
+	GoalCheck    string                     `json:"goal_check"`
 }
 
 type message struct {
@@ -183,8 +185,10 @@ func (s *service) read(ctx context.Context, by server.Identity, body []byte) (*c
 			return nil, err
 		}
 		q.Model = cmp.Or(q.Model, base.Model)
-		// Models do not know the date. A run may go on for days, its prompt stays the same.
-		q.System = strings.TrimSpace(q.System + "\n\nThis conversation began on " + time.Now().Format("Monday, 2 January 2006") + ".")
+		if !hasExplicitDate(q.System) {
+			// Models do not know the date. A run may go on for days, its prompt stays the same.
+			q.System = strings.TrimSpace(q.System + "\n\nThis conversation began on " + time.Now().Format("Monday, 2 January 2006") + ".")
+		}
 	}
 	q.Model = cmp.Or(q.Model, s.engine.Default)
 	if err := q.validate(s.engine); err != nil {
@@ -194,6 +198,21 @@ func (s *service) read(ctx context.Context, by server.Identity, body []byte) (*c
 }
 
 var toolName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+var (
+	dateAnchor = regexp.MustCompile(`(?i)this conversation began on|current date|today is|today's date|当前日期|今天是`)
+	isoDate    = regexp.MustCompile(`\b20\d{2}-\d{2}-\d{2}\b`)
+	dateWord   = regexp.MustCompile(`(?i)\b(dates?|today)\b|今天|日期`)
+)
+
+// hasExplicitDate reports whether the system prompt already anchors the agent
+// to a date, so the engine must not append its own "conversation began" date.
+func hasExplicitDate(system string) bool {
+	if dateAnchor.MatchString(system) {
+		return true
+	}
+	return isoDate.MatchString(system) && dateWord.MatchString(system)
+}
 
 func (q *createRequest) validate(engine *run.Engine) error {
 	if !engine.HasModel(q.Model) {
@@ -206,6 +225,11 @@ func (q *createRequest) validate(engine *run.Engine) error {
 	}
 	if q.Approve != "" && q.Approve != "changes" {
 		return errors.New(`approve must be "changes" or left out`)
+	}
+	switch q.GoalCheck {
+	case "", "auto", "always", "off":
+	default:
+		return fmt.Errorf("goal_check %q is not one of auto, always, off", q.GoalCheck)
 	}
 	if n := len(q.Messages); n == 0 && q.From == nil || n > 0 && q.Messages[n-1].Role != "user" {
 		return errors.New("messages must end with a user message")
@@ -335,7 +359,7 @@ func (s *service) create(ctx context.Context, who *server.Rights, id string, q *
 		By:    who.Identity,
 		Agent: q.Agent,
 		Model: q.Model, Effort: q.Effort, System: system, Tools: q.Tools, ServerTools: serverTools,
-		Grants: q.Toolsets, MaxTurns: q.MaxTurns, Approve: q.Approve,
+		Grants: q.Toolsets, MaxTurns: q.MaxTurns, Approve: q.Approve, Goal: q.Goal, GoalCheck: q.GoalCheck,
 	}, q.From, messages)
 }
 

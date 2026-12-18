@@ -172,6 +172,16 @@ func (e *Engine) turn(ctx context.Context, s *session) (Status, error) {
 		next.Status = Waiting // for decisions on deferred calls
 	case len(reply.ToolCalls) == 0:
 		next.Status = Completed
+		if !last && s.goalChecks < maxGoalChecks {
+			fb, source, evalUsed := e.checkGoal(ctx, s, reply.Content)
+			used.InputTokens += evalUsed.InputTokens
+			used.CachedTokens += evalUsed.CachedTokens
+			used.OutputTokens += evalUsed.OutputTokens
+			if fb != "" {
+				drafts = append(drafts, draft{goalCheckEvent, goalCheckData{Feedback: fb, Source: source, Usage: evalUsed}})
+				next.Status = Running
+			}
+		}
 	case last:
 		next = StatusData{Failed, &Error{"max_turns", "the model kept calling tools on the last allowed turn"}}
 	case server == 0 && caller > 0:

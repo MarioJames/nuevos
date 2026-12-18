@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +36,7 @@ const (
 	approvalEvent  = "approval"
 	laterEvent     = "later" // a server tool will deliver its result through Input
 	compactEvent   = "compact"
+	goalCheckEvent = "goal_check"
 	StatusEvent    = "status"
 )
 
@@ -56,6 +58,8 @@ type Config struct {
 	Grants      map[string]json.RawMessage `json:"grants,omitempty"`       // per toolset
 	MaxTurns    int                        `json:"max_turns"`
 	Approve     string                     `json:"approve,omitempty"` // as asked for, the tools say which
+	Goal        string                     `json:"goal,omitempty"`
+	GoalCheck   string                     `json:"goal_check,omitempty"`
 }
 
 type ServerTool struct {
@@ -108,6 +112,17 @@ type compactData struct {
 	Usage    store.Usage `json:"usage"`
 }
 
+type goalCheckData struct {
+	Feedback string      `json:"feedback"`
+	Source   string      `json:"source,omitempty"`
+	Usage    store.Usage `json:"usage,omitempty"`
+}
+
+type toolSummary struct {
+	Name string `json:"name"`
+	OK   bool   `json:"ok"`
+}
+
 type entry struct {
 	role   string
 	enc    llm.Encoded
@@ -125,30 +140,37 @@ func (e entry) tokens() int64 {
 // session is the in-memory state of a run, always equal to the fold of its events.
 // While the status is Running only the loop goroutine changes it.
 type session struct {
-	mu        sync.Mutex
-	id        string
-	tenant    string
-	cfg       Config
-	proto     llm.Protocol
-	images    bool // the model understands pictures
-	tools     []byte
-	status    Status
-	seq       int64
-	turns     int // model calls since the last user message
-	history   []entry
-	base      int64             // estimated tokens of the system prompt and tools
-	tokens    int64             // estimated size of the next prompt
-	pending   []llm.ToolCall    // calls without a result, in call order
-	allowed   map[string]bool   // pending calls that the caller approved
-	later     map[string]bool   // pending calls whose server tool answers through Input
-	open      []llm.ToolCall    // deferred calls without an outcome, in the order they were deferred
-	choices   map[string]bool   // decisions on open calls that are not carried out yet
-	queued    int               // messages that waited in the inbox at the last step
-	files     map[string][]byte // contents for the events that are being applied
-	evict     *time.Timer
-	relayMu   sync.Mutex // serializes the relay publishes of this run
-	relayText string     // delta text that has not gone to the relay yet
-	relayLast time.Time  // when delta text was last sent to the relay
+	mu              sync.Mutex
+	id              string
+	tenant          string
+	cfg             Config
+	proto           llm.Protocol
+	images          bool // the model understands pictures
+	tools           []byte
+	status          Status
+	seq             int64
+	turns           int // model calls since the last user message
+	goalChecks      int // completion guard checks since the last user message
+	lastUserText    string
+	turnToolCalls   int               // tool calls since the last user message
+	callNames       map[string]string // tool call ID to tool name
+	sandboxMutated  bool              // a sandbox tool changed files this cycle
+	sandboxExported bool              // sandbox__export succeeded this cycle
+	cycleTools      []toolSummary     // tools run since the last user message
+	history         []entry
+	base            int64             // estimated tokens of the system prompt and tools
+	tokens          int64             // estimated size of the next prompt
+	pending         []llm.ToolCall    // calls without a result, in call order
+	allowed         map[string]bool   // pending calls that the caller approved
+	later           map[string]bool   // pending calls whose server tool answers through Input
+	open            []llm.ToolCall    // deferred calls without an outcome, in the order they were deferred
+	choices         map[string]bool   // decisions on open calls that are not carried out yet
+	queued          int               // messages that waited in the inbox at the last step
+	files           map[string][]byte // contents for the events that are being applied
+	evict           *time.Timer
+	relayMu         sync.Mutex // serializes the relay publishes of this run
+	relayText       string     // delta text that has not gone to the relay yet
+	relayLast       time.Time  // when delta text was last sent to the relay
 }
 
 // allTools is every tool the model sees, the caller's and the server's.
@@ -161,7 +183,7 @@ func (c *Config) allTools() []llm.Tool {
 }
 
 func newSession(id, tenant string, cfg Config, model llm.Model) *session {
-	s := &session{id: id, tenant: tenant, cfg: cfg, proto: model.Protocol, images: model.Images, tools: model.Protocol.EncodeTools(cfg.allTools()), choices: map[string]bool{}}
+	s := &session{id: id, tenant: tenant, cfg: cfg, proto: model.Protocol, images: model.Images, tools: model.Protocol.EncodeTools(cfg.allTools()), choices: map[string]bool{}, callNames: map[string]string{}}
 	s.base = int64(len(cfg.System)+len(s.tools)) / 3
 	s.tokens = s.base
 	return s
@@ -251,6 +273,22 @@ func (s *session) fold(e store.Event) error {
 		s.history = append(s.history, h)
 		s.tokens += h.tokens()
 		s.turns = 0
+		s.goalChecks = 0
+		s.lastUserText = d.Content
+		s.turnToolCalls = 0
+		s.sandboxMutated = false
+		s.sandboxExported = false
+		s.cycleTools = nil
+	case goalCheckEvent:
+		var d goalCheckData
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return err
+		}
+		msg := llm.Message{Role: userEvent, Content: goalCheckIntro + d.Feedback}
+		h := entry{role: userEvent, enc: s.proto.Encode(msg), msg: msg}
+		s.history = append(s.history, h)
+		s.tokens += h.tokens()
+		s.goalChecks++
 	case assistantEvent, toolEvent:
 		var d assistantData // a superset of both
 		if err := json.Unmarshal(e.Data, &d); err != nil {
@@ -263,6 +301,12 @@ func (s *session) fold(e store.Event) error {
 		switch e.Type {
 		case assistantEvent:
 			s.turns++
+			if s.callNames == nil {
+				s.callNames = map[string]string{}
+			}
+			for _, c := range d.ToolCalls {
+				s.callNames[c.ID] = c.Name
+			}
 			s.allowed, s.later = map[string]bool{}, map[string]bool{}
 			s.pending = append(s.pending, d.ToolCalls...)
 			if d.Usage.InputTokens > 0 { // the provider's count beats the estimate
@@ -270,6 +314,23 @@ func (s *session) fold(e store.Event) error {
 			}
 		case toolEvent:
 			s.pending = slices.DeleteFunc(s.pending, func(c llm.ToolCall) bool { return c.ID == d.ToolCallID })
+			name := s.callNames[d.ToolCallID]
+			ok := !strings.HasPrefix(d.Content, "Error: ")
+			s.turnToolCalls++
+			s.cycleTools = append(s.cycleTools, toolSummary{Name: name, OK: ok})
+			switch name {
+			case "sandbox__run", "sandbox__write", "sandbox__edit":
+				if ok {
+					s.sandboxMutated = true
+				}
+				if ok && (name == "sandbox__write" || name == "sandbox__edit") {
+					s.sandboxExported = false
+				}
+			case "sandbox__export":
+				if ok {
+					s.sandboxExported = true
+				}
+			}
 		}
 	default:
 		return fmt.Errorf("unknown type %q", e.Type)
