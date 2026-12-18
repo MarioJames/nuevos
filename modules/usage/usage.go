@@ -23,6 +23,7 @@ func Open(ctx context.Context, d module.Deps) (module.Parts, error) {
 	s.Routes(d.API)
 	return module.Parts{Work: map[string]module.Work{
 		"runs.status": {Run: s.Status},
+		"runs.usage":  {Run: s.ModelUsage},
 		"cleanup":     {Run: s.Cleanup, Every: 24 * time.Hour},
 	}}, nil
 }

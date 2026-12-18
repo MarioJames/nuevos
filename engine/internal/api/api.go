@@ -402,9 +402,10 @@ func (s *service) Delete(ctx context.Context, by server.Identity, id string) err
 	return s.store.Delete(ctx, id)
 }
 
-// Complete implements module.Models. It is not a run: nothing is stored.
-func (s *service) Complete(ctx context.Context, system, user string) (string, error) {
-	return s.engine.Complete(ctx, system, user)
+// Complete implements module.Models. It is not a run: no run is stored, but
+// its tokens count in usage.
+func (s *service) Complete(ctx context.Context, by server.Identity, system, user string) (string, error) {
+	return s.engine.Complete(ctx, by, system, user)
 }
 
 func (s *service) deleteRun(w http.ResponseWriter, r *http.Request, who *server.Rights) {

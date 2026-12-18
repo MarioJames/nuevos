@@ -54,7 +54,7 @@ func newEnv(t *testing.T, access ...server.Access) *env {
 	var deps module.Deps
 	def := module.Definition{
 		Name:     "usage",
-		Manifest: module.Manifest{Receives: []string{"runs.status"}},
+		Manifest: module.Manifest{Receives: []string{"runs.status", "runs.usage"}},
 		Open: func(ctx context.Context, d module.Deps) (module.Parts, error) {
 			deps = d
 			return usagepkg.Open(ctx, d)
@@ -93,13 +93,23 @@ func (e *env) fact(tenant string, f module.RunStatus) {
 	}
 }
 
+func (e *env) usageFact(tenant string, f module.ModelUsage) {
+	e.t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, e.h.DB, func(tx pgx.Tx) error {
+		return e.deps.Enqueue(ctx, tx, "runs.usage", tenant, f)
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
 func (e *env) drain() {
 	e.t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		var n int
 		if err := e.h.DB.QueryRow(context.Background(), `SELECT count(*) FROM platform.river_job
-			WHERE queue = 'usage' AND args ->> 'name' = 'runs.status'
+			WHERE queue = 'usage' AND args ->> 'name' IN ('runs.status', 'runs.usage')
 				AND state IN ('available', 'running', 'retryable', 'scheduled')`).Scan(&n); err != nil {
 			e.t.Fatal(err)
 		}
@@ -402,6 +412,51 @@ func TestSummaryScopeAndWorkspace(t *testing.T) {
 	}
 	if code, b := e.get("other", "", "/v1/usage/summary?from=1969-01-01&to=1970-01-01"); code != 200 {
 		t.Fatalf("366 days: %d %s", code, b)
+	}
+}
+
+func TestModelUsageFact(t *testing.T) {
+	e := newEnv(t)
+	e.usageFact("t", module.ModelUsage{Subject: "ann", Model: "small", InputTokens: 10, CachedTokens: 4, OutputTokens: 5})
+	e.drain()
+
+	today := time.Now().UTC().Format("2006-01-02")
+	got := e.summary("t", "", "")
+	if d := dayOf(t, got, today); d != (sumDay{Day: today, Runs: 0, InputTokens: 10, CachedTokens: 4, OutputTokens: 5}) {
+		t.Fatalf("day: %+v", d)
+	}
+	if got.Total != (sumTotal{Runs: 0, InputTokens: 10, CachedTokens: 4, OutputTokens: 5}) {
+		t.Fatalf("total: %+v", got.Total)
+	}
+	if len(got.Models) != 1 || got.Models[0] != (sumModel{Model: "small", Runs: 0, InputTokens: 10, CachedTokens: 4, OutputTokens: 5}) {
+		t.Fatalf("models: %+v", got.Models)
+	}
+	var runs int
+	if err := e.h.DB.QueryRow(context.Background(), `SELECT count(*) FROM usage.runs WHERE tenant = 't'`).Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 0 {
+		t.Fatalf("usage.runs rows: %d, want 0", runs)
+	}
+
+	// Another call on the same day and model adds its tokens and no run.
+	e.usageFact("t", module.ModelUsage{Subject: "ann", Model: "small", InputTokens: 7, OutputTokens: 3})
+	e.drain()
+	got = e.summary("t", "", "")
+	if d := dayOf(t, got, today); d != (sumDay{Day: today, Runs: 0, InputTokens: 17, CachedTokens: 4, OutputTokens: 8}) {
+		t.Fatalf("day after second fact: %+v", d)
+	}
+	if len(got.Models) != 1 || got.Models[0] != (sumModel{Model: "small", Runs: 0, InputTokens: 17, CachedTokens: 4, OutputTokens: 8}) {
+		t.Fatalf("models after second fact: %+v", got.Models)
+	}
+
+	// A model row that already counts runs keeps its run count.
+	e.apply("t", time.Now().UTC(), module.RunStatus{RunID: "r1", Subject: "ann", Model: "small", Agent: "", Seq: 1, InputTokens: 100, OutputTokens: 10})
+	e.usageFact("t", module.ModelUsage{Subject: "ann", Model: "small", InputTokens: 1, OutputTokens: 1})
+	e.drain()
+	got = e.summary("t", "", "")
+	if d := dayOf(t, got, today); d.Runs != 1 || d.InputTokens != 118 || d.CachedTokens != 4 || d.OutputTokens != 19 {
+		t.Fatalf("day with run and usage fact: %+v", d)
 	}
 }
 

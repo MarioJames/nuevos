@@ -11,6 +11,7 @@ import (
 
 	"github.com/MarioJames/nuevos/engine/internal/llm"
 	"github.com/MarioJames/nuevos/engine/internal/llm/anthropic"
+	"github.com/MarioJames/nuevos/server"
 )
 
 // History encoded for the run's protocol can be encoded again for the small
@@ -68,7 +69,7 @@ func TestCompleteAnthropicSendsThinkingOffNoEffort(t *testing.T) {
 		llm: llm.NewClient(),
 		hub: hub{subs: map[string]map[*Subscription]struct{}{}},
 	}
-	got, err := e.Complete(context.Background(), "Name it.", "hi")
+	got, err := e.Complete(context.Background(), server.Identity{Tenant: "tenant-a", Subject: "ann"}, "Name it.", "hi")
 	if err != nil {
 		t.Fatalf("Complete: %v", err)
 	}

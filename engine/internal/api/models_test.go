@@ -8,9 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/MarioJames/nuevos/engine/internal/run"
 	"github.com/MarioJames/nuevos/module"
 	"github.com/MarioJames/nuevos/platform/testdb"
+	"github.com/MarioJames/nuevos/server"
 )
 
 func complete(t *testing.T, offers *module.Offers) module.Models {
@@ -28,7 +31,7 @@ func TestCompleteUsesSmallModel(t *testing.T) {
 	m := newFakeModel(t, textReply("  A title  "))
 	offers := &module.Offers{}
 	newInstanceWith(t, testdb.New(t), m.URL, run.Options{Small: "small"}, offers)
-	got, err := complete(t, offers).Complete(context.Background(), "Name the conversation.", "What is the weather?")
+	got, err := complete(t, offers).Complete(context.Background(), server.Identity{Tenant: "tenant-a", Subject: "ann"}, "Name the conversation.", "What is the weather?")
 	if err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
@@ -55,7 +58,7 @@ func TestCompleteFallsBackToDefaultModel(t *testing.T) {
 	m := newFakeModel(t, textReply("plain"))
 	offers := &module.Offers{}
 	newInstanceWith(t, testdb.New(t), m.URL, run.Options{}, offers)
-	got, err := complete(t, offers).Complete(context.Background(), "", "hi")
+	got, err := complete(t, offers).Complete(context.Background(), server.Identity{Tenant: "tenant-a", Subject: "ann"}, "", "hi")
 	if err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
@@ -64,6 +67,59 @@ func TestCompleteFallsBackToDefaultModel(t *testing.T) {
 	}
 	if req := m.request(0); req["model"] != "real-model" {
 		t.Errorf("model = %v, want the default model's real-model", req["model"])
+	}
+}
+
+type toldUsage struct {
+	Name, Tenant string
+	Usage        module.ModelUsage
+}
+
+func usageRecorder(t *testing.T, out *[]toldUsage) module.Publish {
+	return func(_ context.Context, _ pgx.Tx, name, tenant string, data any) error {
+		u, ok := data.(module.ModelUsage)
+		if !ok {
+			t.Errorf("published %T, want module.ModelUsage", data)
+			return nil
+		}
+		*out = append(*out, toldUsage{Name: name, Tenant: tenant, Usage: u})
+		return nil
+	}
+}
+
+// Complete records a runs.usage fact for the tenant and person of the call,
+// under the configured model that answered.
+func TestCompletePublishesModelUsage(t *testing.T) {
+	m := newFakeModel(t, textReply("A title"))
+	var told []toldUsage
+	offers := &module.Offers{}
+	newInstanceWith(t, testdb.New(t), m.URL, run.Options{Small: "small", Publish: usageRecorder(t, &told)}, offers)
+	got, err := complete(t, offers).Complete(context.Background(), server.Identity{Tenant: "tenant-a", Subject: "ann"}, "Name it.", "hi")
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if got != "A title" {
+		t.Errorf("answer = %q, want A title", got)
+	}
+	want := toldUsage{Name: "runs.usage", Tenant: "tenant-a", Usage: module.ModelUsage{
+		Subject: "ann", Model: "small", InputTokens: 10, CachedTokens: 4, OutputTokens: 5,
+	}}
+	if len(told) != 1 || told[0] != want {
+		t.Fatalf("published facts: %+v, want %+v", told, want)
+	}
+}
+
+// Without a small model, the usage fact names the default model.
+func TestCompletePublishesUsageUnderDefaultModel(t *testing.T) {
+	m := newFakeModel(t, textReply("plain"))
+	var told []toldUsage
+	offers := &module.Offers{}
+	newInstanceWith(t, testdb.New(t), m.URL, run.Options{Publish: usageRecorder(t, &told)}, offers)
+	if _, err := complete(t, offers).Complete(context.Background(), server.Identity{Tenant: "tenant-a", Subject: "bob"}, "", "hi"); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if len(told) != 1 || told[0].Tenant != "tenant-a" || told[0].Usage.Subject != "bob" || told[0].Usage.Model != "m" {
+		t.Fatalf("published facts: %+v, want tenant-a bob under m", told)
 	}
 }
 

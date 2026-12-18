@@ -83,6 +83,32 @@ func (s *Service) Status(ctx context.Context, t module.Task) (module.Save, error
 	}, nil
 }
 
+// ModelUsage handles the fact "runs.usage": a call that was not a run, such
+// as naming a conversation, used these tokens under its model. It adds no run.
+func (s *Service) ModelUsage(ctx context.Context, t module.Task) (module.Save, error) {
+	var fact module.ModelUsage
+	if err := json.Unmarshal(t.Data, &fact); err != nil {
+		return nil, err
+	}
+	if fact.InputTokens == 0 && fact.CachedTokens == 0 && fact.OutputTokens == 0 {
+		return nil, nil
+	}
+	return func(ctx context.Context, tx pgx.Tx) error {
+		now := s.now().UTC()
+		day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+		_, err := tx.Exec(ctx, `INSERT INTO usage.days
+			(tenant, day, subject, model, agent, runs, input_tokens, cached_tokens, output_tokens)
+			VALUES ($1, $2, $3, $4, '', 0, $5, $6, $7)
+			ON CONFLICT (tenant, day, subject, model, agent) DO UPDATE SET
+				runs = usage.days.runs + EXCLUDED.runs,
+				input_tokens = usage.days.input_tokens + EXCLUDED.input_tokens,
+				cached_tokens = usage.days.cached_tokens + EXCLUDED.cached_tokens,
+				output_tokens = usage.days.output_tokens + EXCLUDED.output_tokens`,
+			t.Tenant, day, fact.Subject, fact.Model, fact.InputTokens, fact.CachedTokens, fact.OutputTokens)
+		return err
+	}, nil
+}
+
 // Cleanup removes the per-run totals that have not changed for 90 days. A fact
 // arriving afterwards for such a run counts its whole total again, which is
 // acceptable after 90 days.

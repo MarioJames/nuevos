@@ -6,15 +6,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/MarioJames/nuevos/engine/internal/llm"
+	"github.com/MarioJames/nuevos/module"
+	"github.com/MarioJames/nuevos/server"
 )
 
 // Complete implements module.Models. It sends one system prompt and one user
 // message to the small model, or to the default model when none is set, and
 // returns the trimmed answer text. It sends no tools and no thinking, at most
-// 512 output tokens, within a minute. A call is not a run: nothing is stored
-// and it counts as no run.
-func (e *Engine) Complete(ctx context.Context, system, user string) (string, error) {
+// 512 output tokens, within a minute. A call is not a run: no run is stored,
+// but its tokens count in usage under the model that answered.
+func (e *Engine) Complete(ctx context.Context, by server.Identity, system, user string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	name := e.Small
@@ -36,6 +40,22 @@ func (e *Engine) Complete(ctx context.Context, system, user string) (string, err
 	}, func(string) {}, nil)
 	if err != nil {
 		return "", err
+	}
+	if e.Publish != nil && reply.Usage != (llm.Usage{}) {
+		fact := module.ModelUsage{
+			Subject:      by.Subject,
+			Model:        name,
+			InputTokens:  reply.Usage.Input,
+			CachedTokens: reply.Usage.Cached,
+			OutputTokens: reply.Usage.Output,
+		}
+		wctx, stop := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+		defer stop()
+		if err := pgx.BeginFunc(wctx, e.store.Pool(), func(tx pgx.Tx) error {
+			return e.Publish(wctx, tx, "runs.usage", by.Tenant, fact)
+		}); err != nil {
+			return "", err
+		}
 	}
 	return strings.TrimSpace(reply.Content), nil
 }

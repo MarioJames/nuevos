@@ -126,16 +126,18 @@ type Runner interface {
 }
 
 // Models answers short requests around a run, such as naming a conversation.
-// The engine offers it. A call is not a run: nothing is stored or counted.
+// The engine offers it. A call is not a run, but its tokens count in usage
+// under the model that answered.
 type Models interface {
 	// Complete sends one system prompt and one user message to the small model
 	// (setting runs.small_model, otherwise the default model) and returns the
-	// text of its answer. No tools, no history, no thinking.
-	Complete(ctx context.Context, system, user string) (string, error)
+	// text of its answer. No tools, no history, no thinking. by says whose call
+	// it is, so the tokens count for that tenant and person.
+	Complete(ctx context.Context, by server.Identity, system, user string) (string, error)
 }
 
 // EngineFacts are the facts that modules can receive from the engine.
-var EngineFacts = []string{"runs.status"}
+var EngineFacts = []string{"runs.status", "runs.usage"}
 
 // RunStatus is the fact "runs.status": a run has a new status, stored in the
 // same transaction. Facts can arrive out of order; the higher Seq is the newer.
@@ -152,6 +154,17 @@ type RunStatus struct {
 	InputTokens  int64 `json:"input_tokens"`
 	CachedTokens int64 `json:"cached_tokens"`
 	OutputTokens int64 `json:"output_tokens"`
+}
+
+// ModelUsage is the fact "runs.usage": a model call that is not a run, such
+// as naming a conversation, used these tokens. Model is the configured model
+// that answered it.
+type ModelUsage struct {
+	Subject      string `json:"subject"` // whose call it is, empty for a backend
+	Model        string `json:"model"`
+	InputTokens  int64  `json:"input_tokens"`
+	CachedTokens int64  `json:"cached_tokens"`
+	OutputTokens int64  `json:"output_tokens"`
 }
 
 // Notice tells a person about something that happened without them.

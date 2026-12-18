@@ -27,6 +27,6 @@ var modules = []module.Definition{
 	{Name: "plugins", Manifest: module.Manifest{Requires: []string(nil), Publishes: []string(nil), Receives: []string(nil)}, Open: plugins.Open},
 	{Name: "sandbox", Manifest: module.Manifest{Requires: []string(nil), Publishes: []string(nil), Receives: []string(nil)}, Open: sandbox.Open},
 	{Name: "schedules", Manifest: module.Manifest{Requires: []string(nil), Publishes: []string(nil), Receives: []string{"runs.status"}}, Open: schedules.Open},
-	{Name: "usage", Manifest: module.Manifest{Requires: []string(nil), Publishes: []string(nil), Receives: []string{"runs.status"}}, Open: usage.Open},
+	{Name: "usage", Manifest: module.Manifest{Requires: []string(nil), Publishes: []string(nil), Receives: []string{"runs.status", "runs.usage"}}, Open: usage.Open},
 	{Name: "web", Manifest: module.Manifest{Requires: []string(nil), Publishes: []string(nil), Receives: []string(nil)}, Open: web.Open},
 }

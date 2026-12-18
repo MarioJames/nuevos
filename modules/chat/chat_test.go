@@ -128,6 +128,7 @@ func (f *fakeNotices) snapshot() ([]module.Notice, []settleCall) {
 }
 
 type modelCall struct {
+	By     server.Identity
 	System string
 	User   string
 }
@@ -139,10 +140,10 @@ type fakeModels struct {
 	err    error
 }
 
-func (f *fakeModels) Complete(_ context.Context, system, user string) (string, error) {
+func (f *fakeModels) Complete(_ context.Context, by server.Identity, system, user string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, modelCall{System: system, User: user})
+	f.calls = append(f.calls, modelCall{By: by, System: system, User: user})
 	return f.answer, f.err
 }
 
@@ -1075,6 +1076,9 @@ func TestGeneratedTitle(t *testing.T) {
 	calls := models.snapshot()
 	if len(calls) != 1 {
 		t.Fatalf("model calls: %d, want 1", len(calls))
+	}
+	if calls[0].By.Tenant != "t" || calls[0].By.Subject != "ann" {
+		t.Fatalf("model call identity: %+v, want tenant t subject ann", calls[0].By)
 	}
 	// The message is quoted, not sent as a question the model would answer.
 	if !strings.Contains(calls[0].System, "Do not answer it") {

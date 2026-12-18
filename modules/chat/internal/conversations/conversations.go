@@ -493,7 +493,7 @@ func (s *Service) GenerateTitle(ctx context.Context, t module.Task) (module.Save
 	if !auto || message == "" {
 		return nil, nil
 	}
-	answer, err := models.Complete(ctx, titleSystem, "<message>\n"+firstRunes(message, 2000)+"\n</message>")
+	answer, err := models.Complete(ctx, server.Identity{Tenant: t.Tenant, Subject: owner}, titleSystem, "<message>\n"+firstRunes(message, 2000)+"\n</message>")
 	if err != nil {
 		return nil, err
 	}

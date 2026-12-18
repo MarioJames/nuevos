@@ -51,6 +51,8 @@ type Options struct {
 	Toolsets map[string]module.Toolset
 	// Rights looks up what the person behind a run may do now.
 	Rights func(context.Context, server.Identity) (*server.Rights, error)
+	// Publish records a fact of the engine for the modules that receive it.
+	Publish module.Publish
 }
 
 // worker identifies one loop. A run can wait and start its next loop before the
