@@ -1,14 +1,22 @@
-import { readFileSync, writeFileSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join, resolve, sep } from 'node:path';
 
 import type { Plugin } from 'vite';
 
-import { read, ROOT, SHELL, types } from './declare.ts';
+import { extra as extraDirs, read, ROOT, SHELL, types } from './declare.ts';
 
 const TYPES = resolve(import.meta.dirname, 'src/types.gen.ts');
+const SDK = resolve(import.meta.dirname, 'src/sdk.tsx');
+const EXTRA = extraDirs();
 
-/** The module whose ui/ directory holds this file. */
-const owner = (file: string) => (file.startsWith(ROOT + sep) ? file.slice(ROOT.length + 1).split(sep)[0] : undefined);
+/** The module whose ui/ directory holds this file, in this repository or in an extra directory. */
+const owner = (file: string) => {
+  if (file.startsWith(ROOT + sep)) return file.slice(ROOT.length + 1).split(sep)[0];
+  for (const dir of EXTRA) if (file.startsWith(dir + sep)) return basename(dir);
+  return undefined;
+};
+const inExtra = (file: string) => EXTRA.some((dir) => file.startsWith(dir + sep));
 const s = JSON.stringify;
 
 /**
@@ -18,6 +26,8 @@ const s = JSON.stringify;
 export function modules(): Plugin {
   const only = process.env.NUEVOS_MODULES?.split(',');
   let d: ReturnType<typeof read>;
+  let tempTypes = '';
+  let tempDir = '';
   const packed = () => d.modules.filter((m) => m.name === SHELL || !only || only.includes(m.name));
   return {
     name: 'nuevos-modules',
@@ -30,9 +40,23 @@ export function modules(): Plugin {
       try {
         have = readFileSync(TYPES, 'utf8');
       } catch {}
-      if (have === now) return;
+      if (have === now) {
+        // types(d) is the types of this repository only, so a build with extra
+        // modules compares against the same file. For that build alone, the
+        // types including the extra modules go to a temporary file, and
+        // src/sdk.tsx is pointed at it in resolveId below.
+        if (EXTRA.length && command === 'build') {
+          tempDir = mkdtempSync(join(tmpdir(), 'nuevos-types-'));
+          tempTypes = join(tempDir, 'types.gen.ts');
+          writeFileSync(tempTypes, types(d, true));
+        }
+        return;
+      }
       if (command === 'build') throw new Error('ui/src/types.gen.ts is out of date: run bun ui/types.ts');
       writeFileSync(TYPES, now);
+    },
+    closeBundle() {
+      if (tempDir) rmSync(tempDir, { force: true, recursive: true });
     },
     resolveId: {
       order: 'pre',
@@ -40,9 +64,13 @@ export function modules(): Plugin {
         // Colours of one deployment: cmd/pack -theme names a style sheet that is loaded last.
         if (source === 'virtual:theme.css' && process.env.NUEVOS_THEME) return process.env.NUEVOS_THEME;
         if (source.startsWith('virtual:')) return '\0' + source;
+        if (tempTypes && importer === SDK && (source === './types.gen' || source.endsWith('/types.gen'))) return tempTypes;
         const from = importer && owner(importer);
         if (!from) return;
-        const target = await this.resolve(source, importer, { skipSelf: true });
+        // A file outside this repository has no node_modules near it: a bare
+        // import is resolved as if src/sdk.tsx asked for it.
+        const bare = !source.startsWith('.') && !source.startsWith('/');
+        const target = importer && inExtra(importer) && bare ? await this.resolve(source, SDK, { skipSelf: true }) : await this.resolve(source, importer, { skipSelf: true });
         const to = target && owner(target.id);
         if (to && to !== from) this.error(`${from} must not import from module ${to}; use a <Slot> instead`);
         return target;

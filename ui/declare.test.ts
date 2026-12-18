@@ -46,6 +46,46 @@ for (const [name, modules, want] of cases)
     else expect(problems).toEqual([]);
   });
 
+const moduleAt = (dir: string, ui: object) => {
+  mkdirSync(`${dir}/ui/locales`, { recursive: true });
+  writeFileSync(`${dir}/ui/ui.json`, JSON.stringify(ui));
+  writeFileSync(`${dir}/ui/V.tsx`, '');
+  writeFileSync(`${dir}/ui/locales/zh-CN.json`, JSON.stringify(zh));
+  writeFileSync(`${dir}/ui/locales/en-US.json`, JSON.stringify({ ...zh, hello: 'Hi {{name}}', title: 'T', found_other: '{{count}} hits' }));
+};
+
+test('an extra directory is read', () => {
+  const base = mkdtempSync(`${tmpdir()}/declare-extra-`);
+  const repo = `${base}/repo`;
+  const hello = `${base}/outside/hello`;
+  mkdirSync(repo, { recursive: true });
+  moduleAt(hello, { pages: [{ menu: { ...menu, group: 'resources', icon: 'Blocks' }, view: 'V' }] });
+  const d = read(repo, [hello]);
+  expect(d.problems).toEqual([]);
+  expect(d.modules.map((m) => m.name)).toContain('hello');
+  expect(d.modules.find((m) => m.name === 'hello')?.extra).toBe(true);
+  expect(d.modules.find((m) => m.name === 'hello')?.pages[0].href).toBe('/hello');
+  expect(d.modules.find((m) => m.name === 'hello')?.pages[0].file).toBe(`${hello}/ui/V.tsx`);
+  rmSync(base, { recursive: true });
+});
+
+test('an extra name clash is a problem', () => {
+  const base = mkdtempSync(`${tmpdir()}/declare-extra-`);
+  const repo = `${base}/repo`;
+  moduleAt(`${repo}/a`, {});
+  const clash = `${base}/outside/a`;
+  moduleAt(clash, {});
+  expect(read(repo, [clash]).problems.join('\n')).toContain('the name is already used');
+  const one = `${base}/one/hello`;
+  const two = `${base}/two/hello`;
+  moduleAt(one, {});
+  moduleAt(two, {});
+  const d = read(repo, [one, two]);
+  expect(d.problems.join('\n')).toContain('the name is already used');
+  expect(d.modules.filter((m) => m.name === 'hello')).toHaveLength(1);
+  rmSync(base, { recursive: true });
+});
+
 test('translations', () => {
   const all = run({ a: {} }, { found_one: '{{count}} hit', found_other: '{{count}} hits', hello: 'Hi {{name}}', title: 'T' });
   expect([all.problems, all.missing]).toEqual([[], []]);

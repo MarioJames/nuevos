@@ -1,11 +1,13 @@
 // Reads what modules declare, ui/ui.json and ui/locales/*.json, and checks it
 // before anything runs.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 
 import * as icons from 'lucide-react';
 
 export const ROOT = resolve(import.meta.dirname, '../modules');
+/** Directories of modules outside this repository, comma-separated in NUEVOS_EXTRA (set by cmd/pack). */
+export const extra = () => (process.env.NUEVOS_EXTRA ?? '').split(',').filter(Boolean).map((d) => resolve(d));
 /** The shell declares its own pages and texts in the same way. */
 export const SHELL = 'system';
 export const DEFAULT = 'zh-CN';
@@ -50,6 +52,8 @@ interface Declared {
 type Texts = Record<string, string>;
 export interface Module {
   dir: string;
+  /** Of a module outside this repository. */
+  extra?: boolean;
   entries?: { file: string; needs?: string };
   locales: Record<string, Texts>;
   name: string;
@@ -69,12 +73,16 @@ const json = (file: string) => {
 const base = (key: string) => key.replace(/_(zero|one|two|few|many|other)$/, '');
 const holes = (text: string) => [...text.matchAll(/\{\{(\w+)/g)].map((m) => m[1]).filter((n) => n !== 'count').sort().join();
 
-export function read(modulesDir = ROOT) {
+export function read(modulesDir = ROOT, dirs: string[] = extra()) {
   const problems: string[] = [];
   const missing: string[] = [];
   const areas: Record<string, { groups: string[]; path: string }> = json(resolve(import.meta.dirname, 'areas.json'));
   const operations = Object.values(json(resolve(import.meta.dirname, '../openapi.json')).paths).flatMap((p) => Object.values(p as object));
   const permissions = [...new Set(operations.map((o) => o['x-permission']).filter(Boolean))].sort() as string[];
+  // The operations of an extra module are not in openapi.json of this repository.
+  // Their permissions are `<name>:read|write|manage`; the returned list above
+  // stays the permissions of this repository only, for the generated types.
+  const extraPermissions = dirs.flatMap((d) => ['read', 'write', 'manage'].map((v) => `${basename(resolve(d))}:${v}`));
   const languages = readdirSync(resolve(import.meta.dirname, 'locales')).map((f) => f.replace('.json', ''));
 
   const load = (name: string, dir: string, views: string): Module => {
@@ -111,7 +119,7 @@ export function read(modulesDir = ROOT) {
 
     const allowed = (needs: string | undefined, where: string) => {
       const full = needs && `${name}:${needs}`;
-      if (full && !permissions.includes(full)) problems.push(`${where}: no operation asks for the permission "${full}"`);
+      if (full && !permissions.includes(full) && !extraPermissions.includes(full)) problems.push(`${where}: no operation asks for the permission "${full}"`);
       return full;
     };
     const labels = ({ icon, title }: { icon?: string; title?: string }, where: string) => {
@@ -163,6 +171,20 @@ export function read(modulesDir = ROOT) {
     if (name === SHELL || Object.values(areas).some((a) => a.path === `/${name}`)) problems.push(`${name}: the name belongs to the interface`);
     modules.push(load(name, dir, dir));
   }
+  const taken = new Set(modules.map((m) => m.name));
+  for (const path of dirs) {
+    const at = resolve(path);
+    const name = basename(at);
+    if (taken.has(name)) {
+      problems.push(`${name}: the name is already used by another module`);
+      continue;
+    }
+    taken.add(name);
+    const dir = `${at}/ui`;
+    if (!existsSync(`${dir}/ui.json`)) continue;
+    if (name === SHELL || Object.values(areas).some((a) => a.path === `/${name}`)) problems.push(`${name}: the name belongs to the interface`);
+    modules.push({ ...load(name, dir, dir), extra: true });
+  }
   const opened: Record<string, Opening> = Object.assign({}, ...modules.map((m) => m.opens));
   const matched = new Set<string>();
   for (const m of modules) {
@@ -186,17 +208,25 @@ export function read(modulesDir = ROOT) {
   return { areas, languages, missing, modules, opened, permissions, problems };
 }
 
-/** Types for the SDK: text keys, permissions and slots, so that a typo does not compile. */
-export function types(d: ReturnType<typeof read>) {
+/**
+ * Types for the SDK: text keys, permissions and slots, so that a typo does not compile.
+ * By default only the modules of this repository: ui/src/types.gen.ts never
+ * depends on a module outside it. A build with extra modules passes `true`
+ * and writes the result to a temporary file for that build (see ui/modules.ts).
+ */
+export function types(d: ReturnType<typeof read>, withExtra = false) {
   const union = (all: string[]) => all.map((s) => JSON.stringify(s)).join(' | ') || 'never';
+  const own = d.modules.filter((m) => withExtra || !m.extra);
   return [
     '// Written from the ui.json and locales of all modules. Do not edit.',
     'export interface Texts {',
-    ...d.modules.map((m) => `  ${m.name}: ${union([...new Set(Object.keys(m.locales[DEFAULT] ?? {}).map(base))])};`),
+    ...own.map((m) => `  ${m.name}: ${union([...new Set(Object.keys(m.locales[DEFAULT] ?? {}).map(base))])};`),
     '}',
     `export type Permission = ${union(d.permissions)};`,
     'export interface Slots {',
-    ...Object.entries(d.opened).map(([s, o]) => `  ${JSON.stringify(s)}: { shape: ${JSON.stringify(o.shape)}; props: { ${Object.entries(o.props ?? {}).map(([k, v]) => `${k}: ${v}`).join('; ')} } };`),
+    ...Object.entries(d.opened)
+      .filter(([s]) => withExtra || own.some((m) => s.startsWith(`${m.name}.`)))
+      .map(([s, o]) => `  ${JSON.stringify(s)}: { shape: ${JSON.stringify(o.shape)}; props: { ${Object.entries(o.props ?? {}).map(([k, v]) => `${k}: ${v}`).join('; ')} } };`),
     '}',
     '',
   ].join('\n');
