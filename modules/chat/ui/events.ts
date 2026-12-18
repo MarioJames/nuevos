@@ -58,6 +58,24 @@ export interface UserMessage {
   seq?: number;
 }
 
+export type ActionReceiptStyle = 'stamp' | 'callout' | 'ticket' | 'command' | 'compact';
+export type ActionReceiptTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger';
+
+export interface ActionMetaField {
+  label: string;
+  value: string;
+}
+
+export interface ParsedActionReceipt {
+  badge?: string;
+  meta: ActionMetaField[];
+  promptText: string;
+  style: ActionReceiptStyle;
+  subtitle?: string;
+  title: string;
+  tone: ActionReceiptTone;
+}
+
 export type Item =
   | { answer: Answer; kind: 'answer' }
   | { kind: 'compact'; messages: number; seq?: number; summary: string }
@@ -383,4 +401,95 @@ export function firstTextArgument(argumentsText: string): string {
     for (const v of Object.values(parsed)) if (typeof v === 'string' && v) return v;
   } catch {}
   return '';
+}
+
+const RECEIPT_STYLES = new Set<ActionReceiptStyle>(['stamp', 'callout', 'ticket', 'command', 'compact']);
+const RECEIPT_TONES = new Set<ActionReceiptTone>(['neutral', 'info', 'success', 'warning', 'danger']);
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+const trimmedString = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+
+const firstLine = (value: string): string =>
+  value
+    .split('\n')
+    .map((line) => line.trim())
+    .find(Boolean) ?? '';
+
+const parseJsonObject = (value: string): Record<string, unknown> => {
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+const receiptMeta = (v: unknown): ActionMetaField[] => {
+  if (!Array.isArray(v)) return [];
+  const meta: ActionMetaField[] = [];
+  for (const item of v) {
+    if (!isRecord(item)) continue;
+    const label = text(item.label).trim();
+    if (!label) continue;
+    meta.push({ label, value: text(item.value) });
+    if (meta.length >= 8) break;
+  }
+  return meta;
+};
+
+/** The message as the person wrote it, without any structured action protocol blocks. */
+export function stripActionProtocol(content: string): string {
+  return content
+    .replace(/<action_receipt>[\s\S]*?<\/action_receipt>/g, '')
+    .replace(/<([a-z0-9_]+_action)>[\s\S]*?<\/\1>/g, '')
+    .trim();
+}
+
+/** A structured action receipt carried by a user message, or null for ordinary text. */
+export function parseActionReceipt(content: string): ParsedActionReceipt | null {
+  const promptText = stripActionProtocol(content);
+
+  const receiptMatch = /<action_receipt>([\s\S]*?)<\/action_receipt>/.exec(content);
+  if (receiptMatch) {
+    const parsed = parseJsonObject(receiptMatch[1]);
+    const source = isRecord(parsed.receipt) ? parsed.receipt : parsed;
+    const style = typeof source.style === 'string' && RECEIPT_STYLES.has(source.style as ActionReceiptStyle) ? (source.style as ActionReceiptStyle) : 'compact';
+    const tone = typeof source.tone === 'string' && RECEIPT_TONES.has(source.tone as ActionReceiptTone) ? (source.tone as ActionReceiptTone) : 'neutral';
+    return {
+      badge: trimmedString(source.badge),
+      meta: receiptMeta(source.meta),
+      promptText,
+      style,
+      subtitle: trimmedString(source.subtitle),
+      title: trimmedString(source.title) ?? firstLine(promptText),
+      tone,
+    };
+  }
+
+  const legacyMatch = /<([a-z0-9_]+_action)>([\s\S]*?)<\/\1>/.exec(content);
+  if (!legacyMatch) return null;
+
+  const headlineText = content.slice(0, legacyMatch.index);
+  const headline = firstLine(headlineText);
+  const parsed = parseJsonObject(legacyMatch[2]);
+  const action = isRecord(parsed.action) ? parsed.action : isRecord(parsed) && ('name' in parsed || 'context' in parsed) ? parsed : {};
+  const rawName = typeof action.name === 'string' ? action.name : '';
+  const readableName = rawName ? readable(rawName) : '';
+  const meta: ActionMetaField[] = [];
+  if (isRecord(action.context)) {
+    for (const [label, value] of Object.entries(action.context)) {
+      if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') continue;
+      meta.push({ label, value: String(value) });
+      if (meta.length >= 4) break;
+    }
+  }
+  return {
+    badge: readableName && !headline.includes(readableName) ? readableName : undefined,
+    meta,
+    promptText,
+    style: 'compact',
+    title: headline || readableName,
+    tone: 'neutral',
+  };
 }

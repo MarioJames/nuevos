@@ -40,7 +40,8 @@ import useSWR from 'swr';
 
 import { agentChanges, agentName, useAgent, createVersion, getConversation, getRun, getRunOptions, postRunInput, refreshChats, setPinned, type FileRef, type Conversation as ConversationType } from './api';
 import Composer, { FileChip, fileUrl, type SendInfo } from './Composer';
-import { answersOf, append, firstTextArgument, fold, isSettled, lastUserSeq, previousSeq, toolLabel, type PlanStep, type RawEvent, type Step } from './events';
+import ActionReceipt from './ActionReceipt';
+import { answersOf, append, firstTextArgument, fold, isSettled, lastUserSeq, parseActionReceipt, previousSeq, stripActionProtocol, toolLabel, type PlanStep, type RawEvent, type Step } from './events';
 import { conversationMarkdown } from './export';
 import { followRun } from './stream';
 
@@ -591,6 +592,7 @@ export default function Conversation() {
         {folded.items.map((item, i) => {
           if (item.kind === 'user') {
             const { message } = item;
+            const receipt = message.content ? parseActionReceipt(message.content) : null;
             return (
               <Flexbox align="flex-end" className={styles.user} gap={4} horizontal justify="flex-end" key={`u-${message.seq ?? i}`}>
                 {message.seq !== undefined && settled && !gone && (
@@ -598,14 +600,18 @@ export default function Conversation() {
                     icon={Pencil}
                     onClick={() => {
                       setEditing({ files: message.files, prev: previousSeq(events, message.seq!) });
-                      setText(message.content);
+                      setText(stripActionProtocol(message.content));
                     }}
                     size="small"
                     title={t('edit')}
                   />
                 )}
                 <Flexbox align="flex-end" gap={8} style={{ maxWidth: '80%' }}>
-                {message.content && <div className={styles.ask}>{message.content}</div>}
+                {receipt ? (
+                  <ActionReceipt receipt={receipt} />
+                ) : message.content ? (
+                  <div className={styles.ask}>{message.content}</div>
+                ) : null}
                 {message.files.length > 0 && (
                   <Flexbox gap={8} horizontal justify="end" style={{ flexWrap: 'wrap' }}>
                     {message.files.map((f) =>

@@ -700,7 +700,7 @@ export interface components {
         BlockActionInputBody: {
             action: string;
             call_id: string;
-            message: string;
+            message?: string;
             payload?: unknown;
             run_id: string;
         };
@@ -866,7 +866,11 @@ export interface components {
             url: string;
         };
         InstalledBlockActionOutput: {
-            ok: boolean;
+            data?: unknown;
+            error?: string;
+            notice?: string;
+            prompted: boolean;
+            success: boolean;
         };
         InstalledChoice: {
             description: string;

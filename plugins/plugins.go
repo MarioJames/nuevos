@@ -12,6 +12,11 @@ import (
 // Builtin is an alias for module.BuiltinPlugin.
 type Builtin = module.BuiltinPlugin
 
+type ActionMetaField = module.ActionMetaField
+type ActionReceipt = module.ActionReceipt
+type BlockActionRequest = module.BlockActionRequest
+type BlockActionResult = module.BlockActionResult
+
 func Register(b Builtin)                  { module.RegisterBuiltinPlugin(b) }
 func Builtins() []Builtin                 { return module.BuiltinPlugins() }
 func Lookup(name string) (Builtin, bool)  { return module.LookupBuiltinPlugin(name) }

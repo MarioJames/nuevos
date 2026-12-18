@@ -4,6 +4,28 @@ Catalog: `https://lobehub.com/a2ui/catalog/v1` (A2UI 1.0, `@lobehub/a2ui` 1.11.0
 
 Interactive controls. Bind editable values to the data model with `{"@path": "/key"}` (for example `value: {"@path": "/name"}`) so user input lands in the model. `action` is `{"event": {"name": "...", "context": {...}}}` to notify the agent, or `{"functionCall": {"@call": "openUrl", "args": {"url": "https://..."}}}` to run locally. `@checks` (shown as `checks` in signatures) use the validation functions below (`required`, `regex`, `length`, `numeric`, `email`): each entry is `{"condition": {"@call": "email", "args": {"value": {"@path": "/email"}}}, "message": "..."}`.
 
+## Declarative `actions` (top-level render argument)
+
+By default an event with no declared action sends its A2UI message as the person's next prompt. To handle an event deterministically, pass `actions` beside `operations` in `plugins__a2ui__render`: an object keyed by event `name`, where each spec sets at least one of `tool`, `prompt`, `notice`, or `dataModel` (an empty action name or spec, `arguments` without `tool`, invalid `arguments` JSON, a non-object `dataModel`, or an invalid `receipt` fails the render call). The server stores the spec with the card and executes it on click — tool names and prompts never come from the client.
+
+Spec fields:
+
+- `tool`: tool name to run server-side; `arguments`: its JSON arguments (usually an object). Templates inside JSON strings substitute safely (values are re-escaped, never spliced raw).
+- `prompt`: message sent as the next user turn.
+- `notice`: toast shown to the person after success.
+- `dataModel`: JSON object patch merged into the card data model after the action; bound components update live and the card stays interactive.
+- `receipt`: optional presentation of the prompt in the conversation (below).
+
+The three modes:
+
+- Pure tool call (0 LLM turns): `{"tool": "...", "arguments": {...}, "notice": "...", "dataModel": {...}}` with no `prompt`. The tool runs, the card updates in place from `dataModel`, and the person can click again.
+- Pure prompt: `{"prompt": "...", "receipt": {...}}` with no `tool`. The rendered prompt goes to the agent; the receipt (if any) replaces the plain bubble.
+- Hybrid: `{"tool": "...", "arguments": {...}, "prompt": "... {{result}} ..."}`. The tool runs first and `{{result}}` holds its result string for the prompt, notice, `dataModel`, and receipt. If the tool errors, nothing is sent — the person sees the error toast and the card stays usable for a retry.
+
+Templates usable in `prompt`, `notice`, `receipt` strings, `arguments`, and `dataModel`: `{{key}}` from the event `context` (put bound values there, e.g. `"context": {"id": {"@path": "/selectedId"}}`; numbers/booleans stringify, objects/arrays become compact JSON), `{{action}}` for the event name, and `{{result}}` after a tool call. Unknown placeholders are left untouched.
+
+Receipt presets: `style` is `"stamp"`, `"callout"`, `"ticket"`, `"command"`, or `"compact"` (omit for the default look); `tone` is `"neutral"`, `"info"`, `"success"`, `"warning"`, or `"danger"` (omit for neutral). `title` is required; `subtitle`, `badge`, and `meta` (`[{"label": "...", "value": "..."}]`) are optional, and all of them accept templates. A receipt renders only when the resulting `prompt` is non-empty — pure tool/notice actions never show one.
+
 ## Components
 
 ### Button

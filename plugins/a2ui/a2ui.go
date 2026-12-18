@@ -2,11 +2,13 @@
 package a2ui
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/MarioJames/nuevos/module"
@@ -14,6 +16,20 @@ import (
 )
 
 var componentIDRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+var templateRe = regexp.MustCompile(`\{\{\s*([^\s{}]+)\s*\}\}`)
+
+// actionSpec is one declarative action declared at render time: what happens
+// when a component sends the event whose name is the actions map key. At
+// least one of tool, prompt, notice, or dataModel must be set.
+type actionSpec struct {
+	Tool      string                 `json:"tool,omitempty"`
+	Arguments json.RawMessage        `json:"arguments,omitempty"`
+	Prompt    string                 `json:"prompt,omitempty"`
+	Notice    string                 `json:"notice,omitempty"`
+	DataModel json.RawMessage        `json:"dataModel,omitempty"`
+	Receipt   *plugins.ActionReceipt `json:"receipt,omitempty"`
+}
 
 const (
 	defaultCatalogID = "https://lobehub.com/a2ui/catalog/v1"
@@ -31,6 +47,7 @@ func init() {
 		Files:          plugins.ReadFS(embeddedFS),
 		Tools:          tools,
 		Call:           call,
+		OnAction:       onAction,
 	})
 }
 
@@ -39,7 +56,7 @@ func tools() []module.Tool {
 		{
 			Name:        "render",
 			Description: "Draw a visual or interactive A2UI 1.0 card in the conversation from operations (createSurface, updateComponents with root, optional updateDataModel). Read skill a2ui:a2ui via plugins__skill first when unsure about component props; invalid cards return errors to fix.",
-			Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"operations":{"type":"array","description":"A2UI 1.0 operations: exactly one createSurface, at least one updateComponents with a root component, and optional updateDataModel messages, each with \"version\":\"1.0\"","items":{"type":"object"}},"title":{"type":"string","description":"Optional card title; defaults to createSurface.title"},"fallback":{"type":"string","description":"Optional plain-text fallback; defaults to title, then \"A2UI card\""}},"required":["operations"]}`),
+			Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"operations":{"type":"array","description":"A2UI 1.0 operations: exactly one createSurface, at least one updateComponents with a root component, and optional updateDataModel messages, each with \"version\":\"1.0\"","items":{"type":"object"}},"title":{"type":"string","description":"Optional card title; defaults to createSurface.title"},"fallback":{"type":"string","description":"Optional plain-text fallback; defaults to title, then \"A2UI card\""},"actions":{"type":"object","description":"Optional declarative actions by event name, matching the name in a component action event. Each spec sets at least one of tool, prompt, notice or dataModel. Strings may use {{key}} templates from the action context, {{action}} for the event name, and {{result}} for the tool result.","additionalProperties":{"type":"object","additionalProperties":false,"properties":{"tool":{"type":"string","description":"Tool to run server-side when the event fires (no LLM turn by itself)"},"arguments":{"description":"JSON arguments for tool; {{key}} templates inside strings are substituted safely"},"prompt":{"type":"string","description":"Message sent as the next user turn; omit for a pure tool/notice/dataModel action with no LLM turn"},"notice":{"type":"string","description":"Toast shown to the person after a successful action"},"dataModel":{"type":"object","description":"JSON object patch merged into the card data model after the action, updating the card live"},"receipt":{"type":"object","additionalProperties":false,"description":"How the prompt renders in the conversation instead of a plain bubble; only used when prompt is non-empty","properties":{"style":{"type":"string","enum":["","stamp","callout","ticket","command","compact"]},"tone":{"type":"string","enum":["","neutral","info","success","warning","danger"]},"title":{"type":"string"},"subtitle":{"type":"string"},"badge":{"type":"string"},"meta":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["label","value"],"properties":{"label":{"type":"string"},"value":{"type":"string"}}}}}},"required":["title"]}}}},"required":["operations"]}`),
 			Needs:       "read",
 			Owned:       true,
 			Repeatable:  true,
@@ -58,9 +75,10 @@ func call(ctx context.Context, scope module.Scope, tool, arguments string) (stri
 		return "", fmt.Errorf("arguments exceed the 128 KiB limit (%d bytes). %s", len(arguments), fixHint)
 	}
 	var args struct {
-		Operations json.RawMessage `json:"operations"`
-		Title      string          `json:"title"`
-		Fallback   string          `json:"fallback"`
+		Operations json.RawMessage       `json:"operations"`
+		Title      string                `json:"title"`
+		Fallback   string                `json:"fallback"`
+		Actions    map[string]actionSpec `json:"actions,omitempty"`
 	}
 	if err := json.Unmarshal([]byte(arguments), &args); err != nil {
 		return "", fmt.Errorf("invalid arguments: %v. %s", err, fixHint)
@@ -304,6 +322,8 @@ func call(ctx context.Context, scope module.Scope, tool, arguments string) (stri
 		addErr("at least one component with id \"root\" is required across updateComponents messages")
 	}
 
+	errs = append(errs, validateActions(args.Actions)...)
+
 	if len(errs) > 0 {
 		return "", fmt.Errorf("%s. %s", strings.Join(errs, "; "), fixHint)
 	}
@@ -370,10 +390,268 @@ func call(ctx context.Context, scope module.Scope, tool, arguments string) (stri
 		Operations:   normalized,
 	}
 	out, err := json.Marshal(struct {
-		Surface any `json:"surface"`
-	}{Surface: surface})
+		Surface any                   `json:"surface"`
+		Actions map[string]actionSpec `json:"actions,omitempty"`
+	}{Surface: surface, Actions: args.Actions})
 	if err != nil {
 		return "", fmt.Errorf("encode surface: %v. %s", err, fixHint)
 	}
 	return string(out), nil
+}
+
+// validateActions checks declared actions before a card is drawn, so a bad
+// spec fails the render call instead of the person's click. Names are
+// visited in sorted order to keep error messages deterministic.
+func validateActions(actions map[string]actionSpec) []string {
+	if len(actions) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(actions))
+	for name := range actions {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	var errs []string
+	for _, name := range names {
+		spec := actions[name]
+		if strings.TrimSpace(name) == "" {
+			errs = append(errs, `actions key must be a non-empty action name`)
+			continue
+		}
+		if strings.TrimSpace(spec.Tool) == "" && strings.TrimSpace(spec.Prompt) == "" &&
+			strings.TrimSpace(spec.Notice) == "" && len(spec.DataModel) == 0 {
+			errs = append(errs, fmt.Sprintf(`actions[%q] must specify at least one of "tool", "prompt", "notice", or "dataModel"`, name))
+		}
+		if len(spec.Arguments) > 0 {
+			if strings.TrimSpace(spec.Tool) == "" {
+				errs = append(errs, fmt.Sprintf(`actions[%q].arguments requires "tool" to be set`, name))
+			}
+			if !json.Valid(spec.Arguments) {
+				errs = append(errs, fmt.Sprintf(`actions[%q].arguments must be valid JSON`, name))
+			}
+		}
+		if len(spec.DataModel) > 0 && !isJSONObject(spec.DataModel) {
+			errs = append(errs, fmt.Sprintf(`actions[%q].dataModel must be a JSON object`, name))
+		}
+		if spec.Receipt != nil {
+			switch spec.Receipt.Style {
+			case "", "stamp", "callout", "ticket", "command", "compact":
+			default:
+				errs = append(errs, fmt.Sprintf(`actions[%q].receipt.style must be one of "", "stamp", "callout", "ticket", "command", "compact", got %q`, name, spec.Receipt.Style))
+			}
+			switch spec.Receipt.Tone {
+			case "", "neutral", "info", "success", "warning", "danger":
+			default:
+				errs = append(errs, fmt.Sprintf(`actions[%q].receipt.tone must be one of "", "neutral", "info", "success", "warning", "danger", got %q`, name, spec.Receipt.Tone))
+			}
+			if strings.TrimSpace(spec.Receipt.Title) == "" {
+				errs = append(errs, fmt.Sprintf(`actions[%q].receipt.title must be non-empty`, name))
+			}
+		}
+	}
+	return errs
+}
+
+func isJSONObject(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return false
+	}
+	var obj map[string]json.RawMessage
+	return json.Unmarshal(trimmed, &obj) == nil && obj != nil
+}
+
+// renderTemplate substitutes {{key}} placeholders whose key is present in
+// vars; unknown placeholders are left untouched. It is a pure string
+// substitution over one pass, never an evaluation.
+func renderTemplate(s string, vars map[string]string) string {
+	if s == "" || !strings.Contains(s, "{{") {
+		return s
+	}
+	return templateRe.ReplaceAllStringFunc(s, func(match string) string {
+		sub := templateRe.FindStringSubmatch(match)
+		if len(sub) != 2 {
+			return match
+		}
+		if value, ok := vars[sub[1]]; ok {
+			return value
+		}
+		return match
+	})
+}
+
+// renderJSONTemplate substitutes {{key}} placeholders inside the JSON
+// strings of raw and re-marshals the result. Decoding and re-encoding keeps
+// substituted values from breaking out of their string (quotes, backslashes
+// and control characters are escaped by the encoder), so a hostile context
+// value cannot inject new JSON structure.
+func renderJSONTemplate(raw json.RawMessage, vars map[string]string) (json.RawMessage, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return json.RawMessage("{}"), nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return nil, err
+	}
+	if dec.More() {
+		return nil, fmt.Errorf("unexpected trailing JSON data")
+	}
+	out, err := json.Marshal(renderJSONValue(value, vars))
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func renderJSONValue(value any, vars map[string]string) any {
+	switch v := value.(type) {
+	case string:
+		return renderTemplate(v, vars)
+	case []any:
+		for i, item := range v {
+			v[i] = renderJSONValue(item, vars)
+		}
+		return v
+	case map[string]any:
+		for key, item := range v {
+			v[key] = renderJSONValue(item, vars)
+		}
+		return v
+	default:
+		return value
+	}
+}
+
+// templateVars extracts substitution variables for an action: the action
+// name itself plus the flat payload.context object the client sent (strings
+// verbatim, numbers and bools via fmt.Sprint, objects and arrays as compact
+// JSON).
+func templateVars(req plugins.BlockActionRequest) map[string]string {
+	vars := map[string]string{"action": req.Action}
+	if len(bytes.TrimSpace(req.Payload)) == 0 {
+		return vars
+	}
+	var payload struct {
+		Context map[string]any `json:"context"`
+	}
+	if err := json.Unmarshal(req.Payload, &payload); err != nil {
+		return vars
+	}
+	for key, value := range payload.Context {
+		vars[key] = contextValueString(value)
+	}
+	return vars
+}
+
+func contextValueString(value any) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case nil:
+		return "null"
+	case []any, map[string]any:
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return fmt.Sprint(v)
+		}
+		return string(raw)
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
+// onAction executes a declared action from the server-stored render result
+// (req.Stored). Tool names, arguments, prompts, and receipts always come
+// from that stored spec, never from the client payload.
+func onAction(ctx context.Context, req plugins.BlockActionRequest) plugins.BlockActionResult {
+	var stored struct {
+		Actions map[string]actionSpec `json:"actions"`
+	}
+	if strings.TrimSpace(req.Stored) != "" {
+		_ = json.Unmarshal([]byte(req.Stored), &stored)
+	}
+	spec, ok := stored.Actions[req.Action]
+	if !ok {
+		// Backward-compatible fallback for cards drawn before declarative
+		// actions existed: forward the A2UI message as the prompt.
+		if strings.TrimSpace(req.Message) != "" {
+			return plugins.BlockActionResult{Success: true, Prompt: req.Message}
+		}
+		return plugins.BlockActionResult{Success: false, Error: fmt.Sprintf("unknown action %q", req.Action)}
+	}
+
+	vars := templateVars(req)
+
+	var toolResult string
+	if spec.Tool != "" {
+		if req.CallTool == nil {
+			return plugins.BlockActionResult{Success: false, Error: "tool execution is unavailable"}
+		}
+		argsRaw := spec.Arguments
+		if len(argsRaw) == 0 {
+			argsRaw = json.RawMessage("{}")
+		}
+		renderedArgs, err := renderJSONTemplate(argsRaw, vars)
+		if err != nil {
+			return plugins.BlockActionResult{Success: false, Error: fmt.Sprintf("invalid tool arguments: %v", err)}
+		}
+		toolResult, err = req.CallTool(ctx, spec.Tool, string(renderedArgs))
+		if err != nil {
+			return plugins.BlockActionResult{Success: false, Error: err.Error()}
+		}
+		vars["result"] = toolResult
+	}
+
+	dataMap := map[string]any{}
+	if spec.Tool != "" {
+		dataMap["toolResult"] = toolResult
+	}
+	if len(spec.DataModel) > 0 {
+		renderedDM, err := renderJSONTemplate(spec.DataModel, vars)
+		if err != nil {
+			return plugins.BlockActionResult{Success: false, Error: fmt.Sprintf("invalid dataModel: %v", err)}
+		}
+		dataMap["dataModel"] = json.RawMessage(renderedDM)
+	}
+
+	notice := renderTemplate(spec.Notice, vars)
+	prompt := renderTemplate(spec.Prompt, vars)
+
+	var renderedReceipt *plugins.ActionReceipt
+	if spec.Receipt != nil && strings.TrimSpace(prompt) != "" {
+		clone := *spec.Receipt
+		clone.Title = renderTemplate(spec.Receipt.Title, vars)
+		clone.Subtitle = renderTemplate(spec.Receipt.Subtitle, vars)
+		clone.Badge = renderTemplate(spec.Receipt.Badge, vars)
+		if spec.Receipt.Meta != nil {
+			clone.Meta = make([]plugins.ActionMetaField, len(spec.Receipt.Meta))
+			for i, field := range spec.Receipt.Meta {
+				clone.Meta[i] = plugins.ActionMetaField{
+					Label: renderTemplate(field.Label, vars),
+					Value: renderTemplate(field.Value, vars),
+				}
+			}
+		}
+		renderedReceipt = &clone
+	}
+
+	var dataRaw json.RawMessage
+	if len(dataMap) > 0 {
+		raw, err := json.Marshal(dataMap)
+		if err != nil {
+			return plugins.BlockActionResult{Success: false, Error: fmt.Sprintf("encode action data: %v", err)}
+		}
+		dataRaw = raw
+	}
+
+	return plugins.BlockActionResult{
+		Success: true,
+		Prompt:  prompt,
+		Receipt: renderedReceipt,
+		Notice:  notice,
+		Data:    dataRaw,
+	}
 }

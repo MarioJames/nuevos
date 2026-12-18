@@ -2,11 +2,13 @@ package run
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -52,6 +54,37 @@ func (e *Engine) ServerTools(ctx context.Context, who *server.Rights, grants map
 		}
 	}
 	return out, brief, nil
+}
+
+// CallServerTool runs one server tool that cfg granted to a run, on behalf of by.
+// It re-checks the caller's live permissions and never stores a result in the run.
+func (e *Engine) CallServerTool(ctx context.Context, by server.Identity, runID string, cfg Config, toolName, arguments string) (string, error) {
+	t := cfg.serverTool(toolName)
+	if t == nil {
+		return "", server.Fail(http.StatusForbidden, "forbidden", fmt.Sprintf("tool %q is not granted to this run", toolName))
+	}
+	if e.Toolsets[t.Set] == nil {
+		return "", server.Fail(http.StatusServiceUnavailable, "unavailable", fmt.Sprintf("toolset %q is not available", t.Set))
+	}
+	who, err := e.Rights(ctx, by)
+	if err != nil {
+		return "", err
+	}
+	owner, ok := who.Allow(t.Needs, t.Owned)
+	if !ok {
+		return "", server.Fail(http.StatusForbidden, "forbidden", "missing permission "+t.Needs)
+	}
+	if t.Changes {
+		slog.Info("tool", "tenant", by.Tenant, "subject", by.Subject, "run", runID, "name", toolName, "source", "block_action")
+	}
+	if arguments == "" {
+		arguments = "{}"
+	}
+	out, err := e.Toolsets[t.Set].Call(ctx, module.Scope{Tenant: by.Tenant, Subject: by.Subject, Owner: owner, RunID: runID, CallID: "act_" + rand.Text(), Grant: cfg.Grants[t.Set], Grants: cfg.Grants}, strings.TrimPrefix(toolName, t.Set+"__"), arguments)
+	if errors.Is(err, module.ErrLater) {
+		return "", server.Fail(http.StatusBadRequest, "invalid_request", "async tools cannot run inside a block action")
+	}
+	return truncate(out, maxToolOutput), err
 }
 
 // runServerTools executes the calls that belong to this server and stores each

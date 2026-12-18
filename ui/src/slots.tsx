@@ -74,9 +74,17 @@ export function MatchSlot<K extends Named<'match'>>({ data, fallback, match, nam
 export interface BlockActionInput {
   action: string;
   callId: string;
-  message: string;
+  message?: string;
   payload?: Record<string, unknown>;
   runId: string;
+}
+
+export interface BlockActionResponse<T = Record<string, unknown>> {
+  data?: T;
+  error?: string;
+  notice?: string;
+  prompted: boolean;
+  success: boolean;
 }
 
 /** Sends an interactive block action through the server's plugin proxy for the slot's plugin. */
@@ -84,18 +92,19 @@ export function useBlockAction() {
   const plugin = useContext(BlockPluginContext);
   return useMemo(
     () =>
-      async (input: BlockActionInput): Promise<void> => {
+      async (input: BlockActionInput): Promise<BlockActionResponse> => {
         if (!plugin) throw new Error('useBlockAction must be called inside a slot');
-        await send('POST', `/v1/plugins/items/${encodeURIComponent(plugin)}/block-action`, {
+        const res = await send<BlockActionResponse>('POST', `/v1/plugins/items/${encodeURIComponent(plugin)}/block-action`, {
           action: input.action,
           call_id: input.callId,
-          message: input.message,
+          ...(input.message ? { message: input.message } : {}),
           payload: input.payload,
           run_id: input.runId,
         });
-        if (typeof window !== 'undefined') {
+        if (typeof window !== 'undefined' && res?.prompted === true) {
           window.dispatchEvent(new CustomEvent('nuevos:block-action', { detail: { runId: input.runId } }));
         }
+        return res;
       },
     [plugin],
   );

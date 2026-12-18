@@ -2,6 +2,7 @@ package module
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"path"
@@ -9,7 +10,55 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/MarioJames/nuevos/server"
 )
+
+// ActionMetaField is one labeled key-value item shown on a structured action receipt.
+type ActionMetaField struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
+
+// ActionReceipt describes how a prompt-producing plugin action renders in the
+// conversation stream instead of a plain user text bubble.
+// Style may be "stamp", "callout", "ticket", "command", or "compact".
+// Tone may be "neutral", "info", "success", "warning", or "danger".
+type ActionReceipt struct {
+	Style    string            `json:"style,omitempty"`
+	Tone     string            `json:"tone,omitempty"`
+	Title    string            `json:"title"`
+	Subtitle string            `json:"subtitle,omitempty"`
+	Badge    string            `json:"badge,omitempty"`
+	Meta     []ActionMetaField `json:"meta,omitempty"`
+}
+
+// BlockActionRequest is passed to BuiltinPlugin.OnAction by the plugins proxy
+// after verifying plugin state, run ownership, and call_id ownership.
+type BlockActionRequest struct {
+	By       server.Identity
+	RunID    string
+	CallID   string
+	Action   string
+	Message  string
+	Payload  json.RawMessage
+	Stored   string
+	CallTool func(ctx context.Context, toolName, arguments string) (string, error)
+}
+
+// BlockActionResult is the unified return value of BuiltinPlugin.OnAction.
+// When Success is true and Prompt is non-empty, the proxy delivers Prompt
+// (with Receipt embedded when present) into the run and reports prompted: true.
+// When Success is true and Prompt is empty, no LLM turn is started (prompted: false).
+// When Success is false, Prompt is never sent and Error explains why.
+type BlockActionResult struct {
+	Success bool            `json:"success"`
+	Prompt  string          `json:"prompt,omitempty"`
+	Receipt *ActionReceipt  `json:"receipt,omitempty"`
+	Notice  string          `json:"notice,omitempty"`
+	Data    json.RawMessage `json:"data,omitempty"`
+	Error   string          `json:"error,omitempty"`
+}
 
 // BuiltinPlugin describes one first-party plugin compiled into the binary from
 // the repository's top-level plugins/<name>/ directory.
@@ -26,6 +75,10 @@ type BuiltinPlugin struct {
 	Tools func() []Tool
 	// Call executes one local tool of this plugin.
 	Call func(ctx context.Context, scope Scope, tool, arguments string) (string, error)
+	// OnAction handles interactive UI actions proxied through
+	// POST /v1/plugins/items/{name}/block-action. When nil, the proxy forwards
+	// req.Message as a prompt directly.
+	OnAction func(ctx context.Context, req BlockActionRequest) BlockActionResult
 }
 
 var (

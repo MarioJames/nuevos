@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -252,7 +253,10 @@ func (s *Service) HasBuiltinTool(name string) bool {
 // to hand one message to a run of the person who called, which the endpoint
 // audits and forwards to the engine's Runner.
 
-const maxBlockPayload = 32768
+const (
+	maxBlockPayload    = 32768
+	maxActionToolCalls = 4
+)
 
 type blockActionInput struct {
 	Name string `path:"name"`
@@ -260,17 +264,22 @@ type blockActionInput struct {
 		RunID   string          `json:"run_id" minLength:"1" maxLength:"128"`
 		CallID  string          `json:"call_id" minLength:"1" maxLength:"128"`
 		Action  string          `json:"action" minLength:"1" maxLength:"128"`
-		Message string          `json:"message" minLength:"1" maxLength:"16384"`
+		Message string          `json:"message,omitempty" maxLength:"16384"`
 		Payload json.RawMessage `json:"payload,omitempty"`
 	}
 }
 
 type blockActionOutput struct {
-	OK bool `json:"ok"`
+	Success  bool            `json:"success"`
+	Prompted bool            `json:"prompted"`
+	Notice   string          `json:"notice,omitempty"`
+	Data     json.RawMessage `json:"data,omitempty"`
+	Error    string          `json:"error,omitempty"`
 }
 
 func (s *Service) blockAction(ctx context.Context, me *server.Caller, in *blockActionInput) (blockActionOutput, error) {
-	if _, ok := s.builtinByName(in.Name); !ok {
+	e, ok := s.builtinByName(in.Name)
+	if !ok {
 		return blockActionOutput{}, server.NotFound("plugin")
 	}
 	enabled, _, err := s.builtinEnabled(ctx, me.Tenant, in.Name)
@@ -284,7 +293,6 @@ func (s *Service) blockAction(ctx context.Context, me *server.Caller, in *blockA
 		{"run_id", in.Body.RunID},
 		{"call_id", in.Body.CallID},
 		{"action", in.Body.Action},
-		{"message", in.Body.Message},
 	} {
 		if strings.TrimSpace(field.value) == "" {
 			return blockActionOutput{}, server.Invalid(field.name + " is required")
@@ -298,18 +306,111 @@ func (s *Service) blockAction(ctx context.Context, me *server.Caller, in *blockA
 			return blockActionOutput{}, server.Invalid("payload is not valid JSON")
 		}
 	}
-	slog.Info("plugin.block_action", "tenant", me.Tenant, "subject", me.Subject,
-		"plugin", in.Name, "run", in.Body.RunID, "call_id", in.Body.CallID,
-		"action", in.Body.Action, "payload_bytes", len(in.Body.Payload))
+	start := time.Now()
+	var calledTools []string
+	prompted := false
+	audit := func(success, prompted bool) {
+		slog.Info("plugin.block_action", "tenant", me.Tenant, "subject", me.Subject,
+			"plugin", in.Name, "run", in.Body.RunID, "call_id", in.Body.CallID,
+			"action", in.Body.Action, "success", success, "prompted", prompted,
+			"tools", calledTools, "payload_bytes", len(in.Body.Payload),
+			"duration_ms", time.Since(start).Milliseconds())
+	}
 	if s.Offers == nil {
 		return blockActionOutput{}, server.Fail(503, "unavailable", "runs are not available")
+	}
+	expectedPrefix := "plugins__" + in.Name + "__"
+	if e.def.OnAction != nil {
+		actions, ok := module.Find[module.RunActions](s.Offers)
+		if !ok {
+			return blockActionOutput{}, server.Fail(503, "unavailable", "runs are not available")
+		}
+		originTool, stored, err := actions.ToolResult(ctx, me.Identity, in.Body.RunID, in.Body.CallID)
+		if err != nil {
+			return blockActionOutput{}, err
+		}
+		if !strings.HasPrefix(originTool, expectedPrefix) {
+			return blockActionOutput{}, server.Fail(403, "forbidden", "call does not belong to this plugin")
+		}
+		callTool := func(ctx context.Context, toolName, arguments string) (string, error) {
+			if toolName == originTool {
+				return "", errors.New("recursive call to originating tool is not allowed")
+			}
+			if len(calledTools) >= maxActionToolCalls {
+				return "", fmt.Errorf("too many tool calls for one action (limit %d)", maxActionToolCalls)
+			}
+			calledTools = append(calledTools, toolName)
+			return actions.CallTool(ctx, me.Identity, in.Body.RunID, toolName, arguments)
+		}
+		res := e.def.OnAction(ctx, module.BlockActionRequest{
+			By:       me.Identity,
+			RunID:    in.Body.RunID,
+			CallID:   in.Body.CallID,
+			Action:   in.Body.Action,
+			Message:  in.Body.Message,
+			Payload:  in.Body.Payload,
+			Stored:   stored,
+			CallTool: callTool,
+		})
+		if len(res.Data) > 0 && !json.Valid(res.Data) {
+			res.Success = false
+			res.Prompt = ""
+			res.Receipt = nil
+			res.Data = nil
+			if res.Error == "" {
+				res.Error = "action returned invalid JSON data"
+			}
+		}
+		if res.Success && strings.TrimSpace(res.Prompt) != "" {
+			sender, ok := module.Find[module.RunSender](s.Offers)
+			if !ok {
+				return blockActionOutput{}, server.Fail(503, "unavailable", "runs are not available")
+			}
+			msg := res.Prompt
+			if res.Receipt != nil && !strings.Contains(msg, "<action_receipt>") {
+				receiptJSON, err := json.Marshal(res.Receipt)
+				if err != nil {
+					audit(false, false)
+					return blockActionOutput{}, err
+				}
+				msg += "\n<action_receipt>" + string(receiptJSON) + "</action_receipt>"
+			}
+			if err := sender.Send(ctx, me.Identity, in.Body.RunID, msg); err != nil {
+				audit(false, false)
+				return blockActionOutput{}, err
+			}
+			prompted = true
+		}
+		audit(res.Success, prompted)
+		return blockActionOutput{
+			Success: res.Success, Prompted: prompted, Notice: res.Notice,
+			Data: res.Data, Error: res.Error,
+		}, nil
+	}
+
+	// Legacy default: forward the message as a prompt after checking ownership
+	// when the run action source is available.
+	if strings.TrimSpace(in.Body.Message) == "" {
+		return blockActionOutput{}, server.Invalid("message is required")
+	}
+	if actions, ok := module.Find[module.RunActions](s.Offers); ok {
+		originTool, _, err := actions.ToolResult(ctx, me.Identity, in.Body.RunID, in.Body.CallID)
+		if err != nil {
+			return blockActionOutput{}, err
+		}
+		if !strings.HasPrefix(originTool, expectedPrefix) {
+			return blockActionOutput{}, server.Fail(403, "forbidden", "call does not belong to this plugin")
+		}
 	}
 	runner, ok := module.Find[module.RunSender](s.Offers)
 	if !ok {
 		return blockActionOutput{}, server.Fail(503, "unavailable", "runs are not available")
 	}
 	if err := runner.Send(ctx, me.Identity, in.Body.RunID, in.Body.Message); err != nil {
+		audit(false, false)
 		return blockActionOutput{}, err
 	}
-	return blockActionOutput{OK: true}, nil
+	prompted = true
+	audit(true, prompted)
+	return blockActionOutput{Success: true, Prompted: true}, nil
 }

@@ -17,6 +17,29 @@ Send `operations`: an array of messages, each `{"version": "1.0", ...}` with exa
 - `updateComponents`: at least one — `{"surfaceId": "my_card", "components": [...]}`. `components` is a flat array (not nested); the component with `id: "root"` must exist and should be first, parents before children. Each component is `{"id": "unique_id", "component": "Name", ...props}` where `id` uses identifier characters only (letters, digits, underscores — no hyphens); ids are unique within one message and referenced by `child`/`children`/`trigger`/`content`. Props may bind to the data model with `{"@path": "/key"}` or call a function with `{"@call": "formatCurrency", "args": {...}}`.
 - `updateDataModel` (optional): `{"surfaceId": "my-card", "path"?: "/key", "value": {...}}` supplying values the `@path` bindings read.
 
+## Declarative actions (optional `actions` argument)
+
+Pass a top-level `actions` object beside `operations` to declare, per event name, what a click does server-side. The key must match the `name` in the component's action event (for example `"action": {"event": {"name": "refresh", "context": {...}}}`). Each spec must set at least one of `tool`, `prompt`, `notice`, or `dataModel`:
+
+- `tool` (string) + `arguments` (any JSON, usually an object): run that tool server-side. Alone this is a pure tool call — 0 LLM turns, the card stays interactive, and the tool result is available to templates.
+- `prompt` (string): send this as the person's next turn. Alone this is a pure prompt, like the legacy behaviour (an event with no declared action sends its A2UI message as the prompt).
+- Tool + prompt is a hybrid: the tool runs first, then the prompt is sent; if the tool fails, no prompt is sent and the person sees the error and can retry.
+- `notice` (string): toast shown after a successful action.
+- `dataModel` (JSON object): patch merged into the card's data model after the action, so bound values update live without a new card. Use it with a pure tool call to refresh the card in place.
+- `receipt` (object, only rendered when `prompt` is non-empty): how the prompt appears in the conversation instead of a plain bubble. `title` is required; `subtitle`, `badge`, and `meta` (`[{label, value}]`) are optional. `style` is one of `"stamp"`, `"callout"`, `"ticket"`, `"command"`, `"compact"` (omit for the default); `tone` is one of `"neutral"`, `"info"`, `"success"`, `"warning"`, `"danger"` (omit for neutral).
+
+Templates: `{{key}}` substitutes from the event context (put the clicked/bound values there, e.g. `"context": {"id": {"@path": "/selectedId"}}`), `{{action}}` is the event name, and `{{result}}` is the tool result string (hybrid/`dataModel`/`notice`). Inside `arguments` and `dataModel`, templates substitute inside JSON strings and are escaped safely. Unknown placeholders are left as-is.
+
+```json
+{
+  "actions": {
+    "refresh": {"tool": "plugins__example__fetch", "arguments": {"id": "{{id}}"}, "notice": "Refreshed", "dataModel": {"status": "{{result}}"}},
+    "ask": {"prompt": "Tell me more about {{topic}}", "receipt": {"style": "callout", "tone": "info", "title": "About {{topic}}"}},
+    "submit": {"tool": "plugins__example__save", "arguments": {"name": "{{name}}"}, "prompt": "Saved {{name}}: {{result}}", "receipt": {"style": "stamp", "tone": "success", "title": "Saved", "meta": [{"label": "Name", "value": "{{name}}"}]}}
+  }
+}
+```
+
 ## Component and function index (@lobehub/a2ui 1.11.0)
 
 ### Components (`?` marks optional props; `id` refers to another component by its id):

@@ -1,6 +1,19 @@
 import { describe, expect, test } from 'bun:test';
 
-import { filesInResult, firstTextArgument, fold, lastUserSeq, previousSeq, toolLabel, type RawEvent, type Step } from './events';
+import {
+  filesInResult,
+  firstTextArgument,
+  fold,
+  lastUserSeq,
+  parseActionReceipt,
+  previousSeq,
+  stripActionProtocol,
+  toolLabel,
+  type ActionReceiptStyle,
+  type ActionReceiptTone,
+  type RawEvent,
+  type Step,
+} from './events';
 
 const ev = (id: number | undefined, type: string, data: Record<string, unknown>): RawEvent =>
   id === undefined ? { data, type } : { data, id, type };
@@ -319,5 +332,153 @@ describe('fold', () => {
     expect(firstTextArgument('{"path":"a.txt","content":"hi"}')).toBe('hi');
     expect(firstTextArgument('{"query":"price"}')).toBe('price');
     expect(firstTextArgument('oops')).toBe('');
+  });
+});
+
+describe('parseActionReceipt', () => {
+  const receiptMessage = (receipt: Record<string, unknown>, prompt = 'Please proceed') =>
+    `${prompt}\n<action_receipt>${JSON.stringify(receipt)}</action_receipt>`;
+
+  test('reads every receipt style with its tone, subtitle, badge and meta', () => {
+    const styles: Array<[ActionReceiptStyle, ActionReceiptTone]> = [
+      ['stamp', 'success'],
+      ['callout', 'info'],
+      ['ticket', 'warning'],
+      ['command', 'danger'],
+      ['compact', 'neutral'],
+    ];
+    for (const [style, tone] of styles) {
+      const receipt = parseActionReceipt(
+        receiptMessage({
+          badge: 'Reviewed',
+          meta: [
+            { label: 'Request', value: 'R-1042' },
+            { label: 'Count', value: 3 },
+          ],
+          style,
+          subtitle: 'Sent to the team',
+          title: 'Order confirmed',
+          tone,
+        }),
+      );
+      expect(receipt).toMatchObject({
+        badge: 'Reviewed',
+        meta: [
+          { label: 'Request', value: 'R-1042' },
+          { label: 'Count', value: '3' },
+        ],
+        promptText: 'Please proceed',
+        style,
+        subtitle: 'Sent to the team',
+        title: 'Order confirmed',
+        tone,
+      });
+    }
+  });
+
+  test('reads every receipt tone', () => {
+    const tones: ActionReceiptTone[] = ['neutral', 'info', 'success', 'warning', 'danger'];
+    for (const tone of tones) {
+      expect(parseActionReceipt(receiptMessage({ style: 'callout', title: 'Heads up', tone }))?.tone).toBe(tone);
+    }
+  });
+
+  test('unknown style and tone fall back to compact and neutral', () => {
+    const receipt = parseActionReceipt(receiptMessage({ style: 'poster', title: 'Done', tone: 'loud' }));
+    expect(receipt).toMatchObject({ style: 'compact', title: 'Done', tone: 'neutral' });
+    expect(receipt?.badge).toBeUndefined();
+    expect(receipt?.subtitle).toBeUndefined();
+    expect(receipt?.meta).toEqual([]);
+  });
+
+  test('a missing title falls back to the first line of the prompt text', () => {
+    const receipt = parseActionReceipt('Book the flight\n<action_receipt>{"style":"ticket"}</action_receipt>');
+    expect(receipt).toMatchObject({ promptText: 'Book the flight', style: 'ticket', title: 'Book the flight', tone: 'neutral' });
+  });
+
+  test('malformed receipt JSON still yields a stripped prompt with defaults', () => {
+    const receipt = parseActionReceipt('Water the plants\n<action_receipt>{oops</action_receipt>');
+    expect(receipt).toMatchObject({ meta: [], promptText: 'Water the plants', style: 'compact', title: 'Water the plants', tone: 'neutral' });
+  });
+
+  test('meta is coerced to strings, invalid entries are skipped and at most eight survive', () => {
+    const meta = [
+      { label: 'One', value: 1 },
+      'stray',
+      { label: 'Two', value: true },
+      { value: 'no label' },
+      ...Array.from({ length: 8 }, (_, i) => ({ label: `Item ${i + 3}`, value: i + 3 })),
+    ];
+    const receipt = parseActionReceipt(receiptMessage({ meta, title: 'Many' }));
+    expect(receipt?.meta).toHaveLength(8);
+    expect(receipt?.meta[0]).toEqual({ label: 'One', value: '1' });
+    expect(receipt?.meta[1]).toEqual({ label: 'Two', value: 'true' });
+    expect(receipt?.meta.some((field) => field.label === 'Item 10')).toBe(false);
+  });
+
+  test('a legacy custom action becomes a compact receipt from its headline and context', () => {
+    const payload = JSON.stringify({
+      action: {
+        context: { choice: 'second', count: 2, done: true, nested: { ignored: 1 }, list: ['ignored'], extra: 'fourth', another: 'over the limit' },
+        name: 'choose_option',
+        surfaceId: 'card-1',
+      },
+      version: '1.0',
+    });
+    const receipt = parseActionReceipt(`I chose the second one\n<custom_action>${payload}</custom_action>`);
+    expect(receipt).toMatchObject({
+      badge: 'choose option',
+      meta: [
+        { label: 'choice', value: 'second' },
+        { label: 'count', value: '2' },
+        { label: 'done', value: 'true' },
+        { label: 'extra', value: 'fourth' },
+      ],
+      promptText: 'I chose the second one',
+      style: 'compact',
+      title: 'I chose the second one',
+      tone: 'neutral',
+    });
+  });
+
+  test('a legacy action whose readable name is already in the headline gets no badge', () => {
+    const payload = JSON.stringify({ action: { context: { aisle: 'window' }, name: 'pick_seat' } });
+    const receipt = parseActionReceipt(`pick seat\n<inventory_action>${payload}</inventory_action>`);
+    expect(receipt?.title).toBe('pick seat');
+    expect(receipt?.badge).toBeUndefined();
+    expect(receipt?.meta).toEqual([{ label: 'aisle', value: 'window' }]);
+  });
+
+  test('a legacy action without a headline takes its title from readable action name', () => {
+    const payload = JSON.stringify({ action: { context: {}, name: 'refresh_view' } });
+    const receipt = parseActionReceipt(`<refresh_action>${payload}</refresh_action>`);
+    expect(receipt).toMatchObject({ promptText: '', style: 'compact', title: 'refresh view', tone: 'neutral' });
+  });
+
+  test('malformed legacy JSON keeps the headline and drops the context', () => {
+    const receipt = parseActionReceipt('Review the draft\n<custom_action>{oops</custom_action>');
+    expect(receipt).toMatchObject({ meta: [], promptText: 'Review the draft', style: 'compact', title: 'Review the draft', tone: 'neutral' });
+    expect(receipt?.badge).toBeUndefined();
+  });
+
+  test('ordinary messages are not receipts', () => {
+    expect(parseActionReceipt('Just a normal question')).toBeNull();
+    expect(parseActionReceipt('')).toBeNull();
+    expect(parseActionReceipt('Show me a <shortcut> example')).toBeNull();
+    expect(parseActionReceipt('What does <input_action> mean here, without a close?')).toBeNull();
+  });
+});
+
+describe('stripActionProtocol', () => {
+  test('removes receipt and legacy action blocks and trims the result', () => {
+    expect(stripActionProtocol('  Please proceed\n<action_receipt>{"title":"Done"}</action_receipt>\n')).toBe('Please proceed');
+    expect(stripActionProtocol(' \nI chose it\n<custom_action>{"action":{"name":"choose"}}</custom_action>\n ')).toBe('I chose it');
+    expect(stripActionProtocol('Before<custom_action>{}</custom_action>After')).toBe('BeforeAfter');
+    expect(stripActionProtocol('One\n<action_receipt>{}</action_receipt>\nTwo')).toBe('One\n\nTwo');
+  });
+
+  test('leaves ordinary text alone apart from trimming', () => {
+    expect(stripActionProtocol('  hello world  ')).toBe('hello world');
+    expect(stripActionProtocol('Use <b>bold</b> text')).toBe('Use <b>bold</b> text');
   });
 });

@@ -1,9 +1,9 @@
 import { type A2uiHost, A2uiHostProvider, HostedSurface } from '@lobehub/a2ui/react';
 import { Alert, createStaticStyles, Flexbox, Text, toast } from '@lobehub/ui';
 import { useBlockAction, useLanguage, useT } from '@nuevos/ui';
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { parseSurfaceRecord, toBlockActionInput } from './parse';
+import { extractInitialDataModel, mergeDataModelPatch, parseSurfaceRecord, toBlockActionInput } from './parse';
 
 const styles = createStaticStyles(({ css, cssVar }) => ({
   alert: css`
@@ -39,6 +39,13 @@ export default function Block({ callId, result, runId, state }: BlockProps) {
 
   const record = useMemo(() => parseSurfaceRecord(result), [result]);
 
+  // Live data model pushed by pure-logic actions; undefined until the first
+  // patch, and reset whenever a different card takes this block's place.
+  const [dataModel, setDataModel] = useState<Record<string, unknown> | undefined>(undefined);
+  useEffect(() => {
+    setDataModel(undefined);
+  }, [record]);
+
   // useT returns a new function on every render; the ref keeps the host
   // memoized while its error toast still speaks the current language.
   const say = useRef(t);
@@ -50,8 +57,30 @@ export default function Block({ callId, result, runId, state }: BlockProps) {
       locale: language,
       sendAction: async (action, surface) => {
         try {
-          await sendBlockAction(toBlockActionInput(action, surface, runId, callId));
-          return true;
+          const res = (await sendBlockAction(toBlockActionInput(action, surface, runId, callId))) as {
+            success?: boolean;
+            prompted?: boolean;
+            notice?: string;
+            data?: Record<string, unknown>;
+            error?: string;
+          } | void;
+          if (res && res.success === false) {
+            toast.error(res.error || say.current('action_failed'));
+            return false;
+          }
+          if (res?.notice) toast.success(res.notice);
+          if (
+            res?.data &&
+            typeof res.data.dataModel === 'object' &&
+            res.data.dataModel !== null &&
+            !Array.isArray(res.data.dataModel)
+          ) {
+            const patch = res.data.dataModel as Record<string, unknown>;
+            setDataModel((prev) => mergeDataModelPatch(prev ?? extractInitialDataModel(surface), patch));
+          }
+          // A prompt-producing submission closes the surface; a pure-logic
+          // action (prompted: false) keeps it interactive for live updates.
+          return res ? Boolean(res.prompted) : true;
         } catch {
           toast.error(say.current('action_failed'));
           return false;
@@ -74,7 +103,7 @@ export default function Block({ callId, result, runId, state }: BlockProps) {
   return (
     <Flexbox className={styles.root}>
       <A2uiHostProvider value={host}>
-        <HostedSurface record={record} />
+        <HostedSurface dataModel={dataModel} record={record} />
       </A2uiHostProvider>
     </Flexbox>
   );

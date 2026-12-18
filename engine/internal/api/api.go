@@ -43,6 +43,8 @@ type service struct {
 	work chan struct{}
 }
 
+var _ module.RunActions = (*service)(nil)
+
 // New also offers the module.Runner, module.Files and module.Models of this engine.
 func New(st *store.Store, engine *run.Engine, srv *server.Server, offers *module.Offers) http.Handler {
 	s := &service{st, engine, offers, srv.Who, srv.Rights, make(chan struct{}, 2*runtime.GOMAXPROCS(0))}
@@ -457,6 +459,112 @@ func (s *service) Send(ctx context.Context, by server.Identity, id, message stri
 		return err
 	}
 	return nil
+}
+
+// ToolResult implements module.RunActions. It returns the tool name and the
+// stored result of a call, for the person the run belongs to.
+func (s *service) ToolResult(ctx context.Context, by server.Identity, runID, callID string) (toolName, result string, err error) {
+	if runID == "" {
+		return "", "", server.Invalid("run_id is required")
+	}
+	if callID == "" {
+		return "", "", server.Invalid("call_id is required")
+	}
+	who, err := s.rights(ctx, by)
+	if err != nil {
+		return "", "", err
+	}
+	if _, ok := who.Allow("runs:read", true); !ok {
+		return "", "", server.Fail(http.StatusForbidden, "forbidden", "missing permission runs:read")
+	}
+	row, err := s.store.Run(ctx, by.Tenant, runID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return "", "", server.Fail(http.StatusNotFound, "not_found", "there is no such run")
+		}
+		return "", "", err
+	}
+	if by.Subject != "" && row.Subject != by.Subject {
+		return "", "", server.Fail(http.StatusNotFound, "not_found", "there is no such run")
+	}
+	events, err := s.store.Events(ctx, runID, 0)
+	if err != nil {
+		return "", "", err
+	}
+	foundCall, foundResult := false, false
+	for _, e := range events {
+		switch e.Type {
+		case "assistant":
+			var d struct {
+				ToolCalls []llm.ToolCall `json:"tool_calls"`
+			}
+			if json.Unmarshal(e.Data, &d) != nil {
+				continue
+			}
+			for _, c := range d.ToolCalls {
+				if c.ID == callID {
+					toolName, foundCall = c.Name, true
+				}
+			}
+		case "tool":
+			var d struct {
+				Content    string `json:"content"`
+				ToolCallID string `json:"tool_call_id"`
+			}
+			if json.Unmarshal(e.Data, &d) == nil && d.ToolCallID == callID {
+				result, foundResult = d.Content, true
+			}
+		case "notice":
+			var d struct {
+				CallID  string `json:"call_id"`
+				Outcome string `json:"outcome"`
+				Content string `json:"content"`
+			}
+			if json.Unmarshal(e.Data, &d) == nil && d.CallID == callID && d.Outcome == "approved" {
+				result, foundResult = d.Content, true
+			}
+		}
+	}
+	if !foundCall || !foundResult {
+		return "", "", server.Fail(http.StatusNotFound, "not_found", "there is no such tool call")
+	}
+	return toolName, result, nil
+}
+
+// CallTool implements module.RunActions. It runs one server tool that the run
+// was granted, with the caller's rights checked again now.
+func (s *service) CallTool(ctx context.Context, by server.Identity, runID, toolName, arguments string) (string, error) {
+	if runID == "" {
+		return "", server.Invalid("run_id is required")
+	}
+	if toolName == "" {
+		return "", server.Invalid("tool_name is required")
+	}
+	if arguments == "" {
+		arguments = "{}"
+	}
+	who, err := s.rights(ctx, by)
+	if err != nil {
+		return "", err
+	}
+	if _, ok := who.Allow("runs:write", true); !ok {
+		return "", server.Fail(http.StatusForbidden, "forbidden", "missing permission runs:write")
+	}
+	row, err := s.store.Run(ctx, by.Tenant, runID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return "", server.Fail(http.StatusNotFound, "not_found", "there is no such run")
+		}
+		return "", err
+	}
+	if by.Subject != "" && row.Subject != by.Subject {
+		return "", server.Fail(http.StatusNotFound, "not_found", "there is no such run")
+	}
+	var cfg run.Config
+	if err := json.Unmarshal(row.Config, &cfg); err != nil {
+		return "", err
+	}
+	return s.engine.CallServerTool(ctx, by, runID, cfg, toolName, arguments)
 }
 
 // Complete implements module.Models. It is not a run: no run is stored, but

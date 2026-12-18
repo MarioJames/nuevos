@@ -55,4 +55,4 @@ export { Group, Mark, MARK_COLORS, Row, Side } from './frame';
 export { find, languages, setLanguage, text, useLanguage, useT } from './i18n';
 export { Action, DialogAction, ListPage, UploadAction, useCan } from './kit';
 export { useSignal } from './signals';
-export { type BlockActionInput, MatchSlot, PanelSlot, Slot, type SlotProps, useBlockAction, useMatchNames } from './slots';
+export { type BlockActionInput, type BlockActionResponse, MatchSlot, PanelSlot, Slot, type SlotProps, useBlockAction, useMatchNames } from './slots';

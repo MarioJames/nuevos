@@ -183,7 +183,6 @@
           },
           "message": {
             "maxLength": 16384,
-            "minLength": 1,
             "type": "string"
           },
           "payload": {},
@@ -196,8 +195,7 @@
         "required": [
           "run_id",
           "call_id",
-          "action",
-          "message"
+          "action"
         ],
         "type": "object"
       },
@@ -799,12 +797,23 @@
       "InstalledBlockActionOutput": {
         "additionalProperties": false,
         "properties": {
-          "ok": {
+          "data": {},
+          "error": {
+            "type": "string"
+          },
+          "notice": {
+            "type": "string"
+          },
+          "prompted": {
+            "type": "boolean"
+          },
+          "success": {
             "type": "boolean"
           }
         },
         "required": [
-          "ok"
+          "success",
+          "prompted"
         ],
         "type": "object"
       },

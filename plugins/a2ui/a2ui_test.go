@@ -3,6 +3,7 @@ package a2ui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -309,5 +310,438 @@ func TestRenderRejectsOversized(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "128 KiB") {
 		t.Errorf("error %q does not mention the 128 KiB limit", err)
+	}
+}
+
+func TestBuiltinWiresOnAction(t *testing.T) {
+	b, ok := plugins.Lookup("a2ui")
+	if !ok {
+		t.Fatal("plugins.Lookup(\"a2ui\") not registered")
+	}
+	if b.OnAction == nil {
+		t.Fatal("Builtin.OnAction is nil, want onAction wired")
+	}
+	var params struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal(b.Tools()[0].Parameters, &params); err != nil {
+		t.Fatalf("Parameters is not valid JSON: %v", err)
+	}
+	raw, ok := params.Properties["actions"]
+	if !ok {
+		t.Fatalf("Parameters lacks an actions property: %s", b.Tools()[0].Parameters)
+	}
+	var actionsSchema struct {
+		Type                 string `json:"type"`
+		AdditionalProperties struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		} `json:"additionalProperties"`
+	}
+	if err := json.Unmarshal(raw, &actionsSchema); err != nil {
+		t.Fatal(err)
+	}
+	if actionsSchema.Type != "object" {
+		t.Errorf("actions schema type = %q, want object", actionsSchema.Type)
+	}
+	for _, field := range []string{"tool", "arguments", "prompt", "notice", "dataModel", "receipt"} {
+		if _, ok := actionsSchema.AdditionalProperties.Properties[field]; !ok {
+			t.Errorf("actions spec schema lacks %q", field)
+		}
+	}
+}
+
+func TestRenderActionsValidation(t *testing.T) {
+	cases := []struct {
+		name    string
+		actions string
+		want    string
+	}{
+		{"empty action name", `{"":{"tool":"t"}}`, "non-empty"},
+		{"empty spec", `{"act":{}}`, "at least one of"},
+		{"arguments without tool", `{"act":{"prompt":"hi","arguments":{"x":1}}}`, `requires "tool"`},
+		{"dataModel array", `{"act":{"dataModel":[1,2]}}`, "dataModel must be a JSON object"},
+		{"dataModel string", `{"act":{"dataModel":"nope"}}`, "dataModel must be a JSON object"},
+		{"receipt bad style", `{"act":{"prompt":"hi","receipt":{"style":"fancy","title":"T"}}}`, "receipt.style"},
+		{"receipt bad tone", `{"act":{"prompt":"hi","receipt":{"tone":"loud","title":"T"}}}`, "receipt.tone"},
+		{"receipt empty title", `{"act":{"prompt":"hi","receipt":{"style":"stamp"}}}`, "receipt.title"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := fmt.Sprintf(`{"operations":%s,"actions":%s}`, validOpsJSON, tc.actions)
+			_, err := callRender(t, args)
+			if err == nil {
+				t.Fatalf("render accepted %s, want error", tc.name)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %q does not mention %q", err, tc.want)
+			}
+			if !strings.HasSuffix(err.Error(), fixSuffix) {
+				t.Errorf("error %q does not end with the fix hint %q", err, fixSuffix)
+			}
+		})
+	}
+}
+
+func TestValidateActionsInvalidArgumentsJSON(t *testing.T) {
+	errs := validateActions(map[string]actionSpec{
+		"act": {Tool: "t", Arguments: json.RawMessage(`{"x":`)},
+	})
+	if len(errs) != 1 || !strings.Contains(errs[0], "arguments must be valid JSON") {
+		t.Fatalf("validateActions = %v, want one invalid-JSON error", errs)
+	}
+	// Notice-only and dataModel-only specs are valid on their own.
+	valid := map[string]actionSpec{
+		"note":  {Notice: "hi"},
+		"patch": {DataModel: json.RawMessage(`{"x":1}`)},
+		"hybrid": {Tool: "t", Arguments: json.RawMessage(`{}`), Prompt: "p",
+			Receipt: &plugins.ActionReceipt{Style: "compact", Tone: "info", Title: "T"}},
+	}
+	if errs := validateActions(valid); len(errs) != 0 {
+		t.Fatalf("validateActions(valid) = %v, want no errors", errs)
+	}
+}
+
+func TestRenderActionsPersisted(t *testing.T) {
+	actions := `{"refresh":{"tool":"my_tool","arguments":{"id":"{{id}}"},"notice":"Done","dataModel":{"status":"ok"}},"choose":{"prompt":"Pick {{choice}}","receipt":{"style":"ticket","tone":"success","title":"Chosen"}}}`
+	out, err := callRender(t, fmt.Sprintf(`{"operations":%s,"actions":%s}`, validOpsJSON, actions))
+	if err != nil {
+		t.Fatalf("render with actions failed: %v", err)
+	}
+	var v struct {
+		Surface json.RawMessage       `json:"surface"`
+		Actions map[string]actionSpec `json:"actions"`
+	}
+	if err := json.Unmarshal([]byte(out), &v); err != nil {
+		t.Fatalf("output is not valid JSON: %v", err)
+	}
+	if len(v.Surface) == 0 {
+		t.Fatal("output lacks surface")
+	}
+	refresh, ok := v.Actions["refresh"]
+	if !ok || refresh.Tool != "my_tool" || string(refresh.Arguments) != `{"id":"{{id}}"}` || refresh.Notice != "Done" {
+		t.Errorf("persisted refresh action = %+v (present %v)", refresh, ok)
+	}
+	choose := v.Actions["choose"]
+	if choose.Prompt != "Pick {{choice}}" || choose.Receipt == nil || choose.Receipt.Style != "ticket" || choose.Receipt.Tone != "success" || choose.Receipt.Title != "Chosen" {
+		t.Errorf("persisted choose action = %+v", choose)
+	}
+}
+
+func TestRenderWithoutActionsUnchanged(t *testing.T) {
+	out, err := callRender(t, renderArgs(validOpsJSON))
+	if err != nil {
+		t.Fatalf("render failed: %v", err)
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &top); err != nil {
+		t.Fatal(err)
+	}
+	if len(top) != 1 {
+		t.Fatalf("output keys = %v, want exactly the surface key as before", top)
+	}
+	if _, ok := top["actions"]; ok {
+		t.Fatalf("output without actions must not carry an actions key: %s", out)
+	}
+}
+
+type fakeTool struct {
+	result string
+	err    error
+	name   string
+	args   string
+	calls  int
+}
+
+func (f *fakeTool) call(_ context.Context, name, arguments string) (string, error) {
+	f.calls++
+	f.name = name
+	f.args = arguments
+	return f.result, f.err
+}
+
+type actionDataOut struct {
+	ToolResult string                     `json:"toolResult"`
+	DataModel  map[string]any             `json:"dataModel"`
+	Raw        map[string]json.RawMessage `json:"-"`
+}
+
+func decodeActionData(t *testing.T, raw json.RawMessage) actionDataOut {
+	t.Helper()
+	var v actionDataOut
+	if len(raw) == 0 {
+		return v
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatalf("action data is not valid JSON: %v (%s)", err, raw)
+	}
+	_ = json.Unmarshal(raw, &v.Raw)
+	return v
+}
+
+func storedActions(actions string) string {
+	return fmt.Sprintf(`{"surface":{},"actions":%s}`, actions)
+}
+
+func TestOnActionPureToolCallLiveDataModel(t *testing.T) {
+	stored := storedActions(`{"refresh":{"tool":"my_tool","arguments":{"id":"{{id}}","n":"{{count}}"},"notice":"Done {{id}}","dataModel":{"status":"{{status}}","fromResult":"{{result}}","by":"{{action}}","count":"{{count}}"},"receipt":{"style":"stamp","title":"Hidden"}}}`)
+	tool := &fakeTool{result: `{"answer":1}`}
+	res := onAction(context.Background(), plugins.BlockActionRequest{
+		Action:   "refresh",
+		Message:  "A2UI message that must be ignored for a declared action",
+		Payload:  json.RawMessage(`{"context":{"id":"42","count":3,"status":"ok"}}`),
+		Stored:   stored,
+		CallTool: tool.call,
+	})
+	if !res.Success {
+		t.Fatalf("result = %+v, want success", res)
+	}
+	if res.Prompt != "" {
+		t.Errorf("Prompt = %q, want empty (pure tool call, 0 LLM turns)", res.Prompt)
+	}
+	if res.Notice != "Done 42" {
+		t.Errorf("Notice = %q, want %q", res.Notice, "Done 42")
+	}
+	if res.Receipt != nil {
+		t.Errorf("Receipt = %+v, want nil when prompt is empty", res.Receipt)
+	}
+	if res.Error != "" {
+		t.Errorf("Error = %q, want empty", res.Error)
+	}
+	if tool.calls != 1 || tool.name != "my_tool" {
+		t.Fatalf("tool calls = %d (%q), want one call to my_tool", tool.calls, tool.name)
+	}
+	var toolArgs map[string]any
+	if err := json.Unmarshal([]byte(tool.args), &toolArgs); err != nil {
+		t.Fatalf("tool arguments are not valid JSON: %v (%s)", err, tool.args)
+	}
+	if toolArgs["id"] != "42" || toolArgs["n"] != "3" {
+		t.Errorf("tool arguments = %v, want id=42 n=\"3\" (number context via fmt.Sprint)", toolArgs)
+	}
+	data := decodeActionData(t, res.Data)
+	if data.ToolResult != `{"answer":1}` {
+		t.Errorf("data.toolResult = %q, want the raw tool result", data.ToolResult)
+	}
+	wantDM := map[string]any{"status": "ok", "fromResult": `{"answer":1}`, "by": "refresh", "count": "3"}
+	if fmt.Sprint(data.DataModel) != fmt.Sprint(wantDM) {
+		t.Errorf("data.dataModel = %v, want %v", data.DataModel, wantDM)
+	}
+}
+
+func TestOnActionPurePromptWithReceipt(t *testing.T) {
+	stored := storedActions(`{"choose":{"prompt":"User picked {{choice}} ({{missing}})","receipt":{"style":"ticket","tone":"success","title":"Picked {{choice}}","subtitle":"via {{action}}","badge":"{{choice}}","meta":[{"label":"Choice {{action}}","value":"{{choice}}"}]}}}`)
+	res := onAction(context.Background(), plugins.BlockActionRequest{
+		Action:  "choose",
+		Message: "raw A2UI message",
+		Payload: json.RawMessage(`{"context":{"choice":"second"}}`),
+		Stored:  stored,
+	})
+	if !res.Success {
+		t.Fatalf("result = %+v, want success", res)
+	}
+	if want := "User picked second ({{missing}})"; res.Prompt != want {
+		t.Errorf("Prompt = %q, want %q (unknown placeholders stay intact)", res.Prompt, want)
+	}
+	if res.Receipt == nil {
+		t.Fatal("Receipt is nil, want the rendered receipt")
+	}
+	r := res.Receipt
+	if r.Style != "ticket" || r.Tone != "success" || r.Title != "Picked second" || r.Subtitle != "via choose" || r.Badge != "second" {
+		t.Errorf("receipt = %+v, want substituted ticket/success receipt", r)
+	}
+	if len(r.Meta) != 1 || r.Meta[0].Label != "Choice choose" || r.Meta[0].Value != "second" {
+		t.Errorf("receipt meta = %+v, want one substituted field", r.Meta)
+	}
+	if len(res.Data) != 0 {
+		t.Errorf("Data = %s, want empty for a pure prompt", res.Data)
+	}
+}
+
+func TestOnActionToolPromptHybrid(t *testing.T) {
+	stored := storedActions(`{"go":{"tool":"lookup","arguments":{"q":"{{q}}"},"prompt":"Lookup {{q}} gave {{result}}","receipt":{"style":"stamp","tone":"info","title":"Done: {{result}}","meta":[{"label":"Result","value":"{{result}}"}]}}}`)
+	tool := &fakeTool{result: "R-123"}
+	res := onAction(context.Background(), plugins.BlockActionRequest{
+		Action:   "go",
+		Payload:  json.RawMessage(`{"context":{"q":"Ada"}}`),
+		Stored:   stored,
+		CallTool: tool.call,
+	})
+	if !res.Success {
+		t.Fatalf("result = %+v, want success", res)
+	}
+	if want := "Lookup Ada gave R-123"; res.Prompt != want {
+		t.Errorf("Prompt = %q, want %q", res.Prompt, want)
+	}
+	if res.Receipt == nil || res.Receipt.Title != "Done: R-123" || len(res.Receipt.Meta) != 1 || res.Receipt.Meta[0].Value != "R-123" {
+		t.Errorf("receipt = %+v, want title/meta substituted with {{result}}", res.Receipt)
+	}
+	if data := decodeActionData(t, res.Data); data.ToolResult != "R-123" {
+		t.Errorf("data.toolResult = %q, want R-123", data.ToolResult)
+	}
+}
+
+func TestOnActionToolFailureNoPrompt(t *testing.T) {
+	stored := storedActions(`{"go":{"tool":"lookup","prompt":"never sent {{result}}","notice":"never shown","receipt":{"title":"Never"}}}`)
+	tool := &fakeTool{err: errors.New("boom")}
+	res := onAction(context.Background(), plugins.BlockActionRequest{
+		Action:   "go",
+		Payload:  json.RawMessage(`{"context":{}}`),
+		Stored:   stored,
+		CallTool: tool.call,
+	})
+	if res.Success {
+		t.Fatalf("result = %+v, want failure", res)
+	}
+	if res.Error != "boom" {
+		t.Errorf("Error = %q, want the tool error verbatim", res.Error)
+	}
+	if res.Prompt != "" || res.Receipt != nil || res.Notice != "" || len(res.Data) != 0 {
+		t.Errorf("result = %+v, want no prompt/receipt/notice/data on tool failure", res)
+	}
+}
+
+func TestOnActionToolUnavailable(t *testing.T) {
+	stored := storedActions(`{"go":{"tool":"lookup","notice":"hi"}}`)
+	res := onAction(context.Background(), plugins.BlockActionRequest{Action: "go", Stored: stored})
+	if res.Success || res.Error != "tool execution is unavailable" {
+		t.Fatalf("result = %+v, want unavailable-tool failure", res)
+	}
+}
+
+func TestOnActionDataModelOnly(t *testing.T) {
+	stored := storedActions(`{"bump":{"dataModel":{"count":"{{count}}","flag":true}}}`)
+	res := onAction(context.Background(), plugins.BlockActionRequest{
+		Action:  "bump",
+		Payload: json.RawMessage(`{"context":{"count":7}}`),
+		Stored:  stored,
+	})
+	if !res.Success || res.Prompt != "" {
+		t.Fatalf("result = %+v, want successful prompt-less dataModel update", res)
+	}
+	data := decodeActionData(t, res.Data)
+	if data.DataModel["count"] != "7" || data.DataModel["flag"] != true {
+		t.Errorf("data.dataModel = %v, want count \"7\" and flag true", data.DataModel)
+	}
+	if _, present := data.Raw["toolResult"]; present {
+		t.Errorf("data = %s, want no toolResult without a tool", res.Data)
+	}
+}
+
+func TestOnActionContextValueKinds(t *testing.T) {
+	stored := storedActions(`{"show":{"prompt":"{{obj}}|{{arr}}|{{flag}}|{{count}}|{{ratio}}"}}`)
+	res := onAction(context.Background(), plugins.BlockActionRequest{
+		Action:  "show",
+		Payload: json.RawMessage(`{"context":{"obj":{"a":1},"arr":[1,"x"],"flag":true,"count":3,"ratio":1.5}}`),
+		Stored:  stored,
+	})
+	if want := `{"a":1}|[1,"x"]|true|3|1.5`; res.Prompt != want {
+		t.Errorf("Prompt = %q, want %q", res.Prompt, want)
+	}
+}
+
+func TestRenderJSONTemplateInjectionSafety(t *testing.T) {
+	evil := "a\", \"injected\": true, \"b\":\"\\ \nsecond line"
+	raw := json.RawMessage(`{"q":"{{q}}","n":42,"nested":["{{q}}",{"deep":"x{{q}}y"}]}`)
+	rendered, err := renderJSONTemplate(raw, map[string]string{"q": evil})
+	if err != nil {
+		t.Fatalf("renderJSONTemplate failed: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(rendered, &decoded); err != nil {
+		t.Fatalf("rendered JSON does not parse: %v (%s)", err, rendered)
+	}
+	if len(decoded) != 3 {
+		t.Fatalf("decoded keys = %v, want exactly q/n/nested (no injection)", decoded)
+	}
+	if decoded["q"] != evil {
+		t.Errorf("q = %q, want the value verbatim %q", decoded["q"], evil)
+	}
+	nested, _ := decoded["nested"].([]any)
+	if len(nested) != 2 || nested[0] != evil {
+		t.Errorf("nested = %v, want the value verbatim in the array", nested)
+	}
+	if decoded["n"] != float64(42) {
+		t.Errorf("n = %v, want number 42 preserved", decoded["n"])
+	}
+}
+
+func TestOnActionArgumentsInjectionSafety(t *testing.T) {
+	evil := `x", "injected": [1,2], "y":"`
+	payload, err := json.Marshal(map[string]any{"context": map[string]any{"q": evil}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := storedActions(`{"go":{"tool":"lookup","arguments":{"q":"{{q}}"}}}`)
+	tool := &fakeTool{result: "ok"}
+	res := onAction(context.Background(), plugins.BlockActionRequest{
+		Action:   "go",
+		Payload:  payload,
+		Stored:   stored,
+		CallTool: tool.call,
+	})
+	if !res.Success {
+		t.Fatalf("result = %+v, want success", res)
+	}
+	var args map[string]any
+	if err := json.Unmarshal([]byte(tool.args), &args); err != nil {
+		t.Fatalf("tool arguments do not parse: %v (%s)", err, tool.args)
+	}
+	if len(args) != 1 || args["q"] != evil {
+		t.Errorf("tool arguments = %v, want only q with the verbatim value", args)
+	}
+}
+
+func TestOnActionFallbackUndeclared(t *testing.T) {
+	stored := storedActions(`{"other":{"notice":"hi"}}`)
+	cases := []struct {
+		name    string
+		stored  string
+		message string
+		action  string
+		wantOK  bool
+	}{
+		{"message forwarded when action undeclared", stored, "Please do the thing", "nope", true},
+		{"empty message rejected", stored, "   ", "nope", false},
+		{"legacy stored result forwards message", "", "legacy prompt", "anything", true},
+		{"invalid stored JSON with no message rejected", "not json", "", "anything", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := onAction(context.Background(), plugins.BlockActionRequest{
+				Action:  tc.action,
+				Message: tc.message,
+				Stored:  tc.stored,
+			})
+			if res.Success != tc.wantOK {
+				t.Fatalf("result = %+v, want Success=%v", res, tc.wantOK)
+			}
+			if tc.wantOK && res.Prompt != tc.message {
+				t.Errorf("Prompt = %q, want the message forwarded verbatim", res.Prompt)
+			}
+			if !tc.wantOK {
+				want := fmt.Sprintf("unknown action %q", tc.action)
+				if res.Error != want || res.Prompt != "" {
+					t.Errorf("result = %+v, want Error=%q and no prompt", res, want)
+				}
+			}
+		})
+	}
+}
+
+func TestOnActionStoredFromRenderRoundTrip(t *testing.T) {
+	actions := `{"go":{"tool":"lookup","arguments":{"q":"{{q}}"},"prompt":"For {{q}}: {{result}}"}}`
+	out, err := callRender(t, fmt.Sprintf(`{"operations":%s,"actions":%s}`, validOpsJSON, actions))
+	if err != nil {
+		t.Fatalf("render failed: %v", err)
+	}
+	tool := &fakeTool{result: "found"}
+	res := onAction(context.Background(), plugins.BlockActionRequest{
+		Action:   "go",
+		Message:  "ignored A2UI message",
+		Payload:  json.RawMessage(`{"context":{"q":"Ada"}}`),
+		Stored:   out,
+		CallTool: tool.call,
+	})
+	if !res.Success || res.Prompt != "For Ada: found" {
+		t.Fatalf("result = %+v, want hybrid prompt from the rendered stored actions", res)
 	}
 }

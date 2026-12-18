@@ -131,6 +131,18 @@ type RunSender interface {
 	Send(ctx context.Context, by server.Identity, id, message string) error
 }
 
+// RunActions lets first-party plugins inspect a stored tool call result and
+// execute tools that the run was granted, on behalf of the person who owns it.
+// The engine offers it alongside Runner and RunSender.
+type RunActions interface {
+	// ToolResult returns the server tool name and stored result content of callID
+	// in runID, checking runs:read permission and run ownership.
+	ToolResult(ctx context.Context, by server.Identity, runID, callID string) (toolName, result string, err error)
+	// CallTool invokes one server tool that runID was granted, re-checking the
+	// caller's live permissions and run ownership.
+	CallTool(ctx context.Context, by server.Identity, runID, toolName, arguments string) (string, error)
+}
+
 // Models answers short requests around a run, such as naming a conversation.
 // The engine offers it. A call is not a run, but its tokens count in usage
 // under the model that answered.
