@@ -1,0 +1,8 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "a2ui",
+  "displayName": "A2UI 交互卡片",
+  "version": "1.0.0",
+  "description": "在对话中渲染 A2UI 1.0 可视化卡片、指标看板、图表、对比表与交互表单（默认关闭，按需开启）。",
+  "author": {"name": "nuevos"}
+}

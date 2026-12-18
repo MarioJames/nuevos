@@ -321,6 +321,7 @@ export default function Plugin() {
   const data = detail.data;
   const contents = data?.contents;
   const plugin = data?.plugin;
+  const builtin = plugin?.builtin ?? false;
 
   // Check each service once when it is new (or not known yet).
   useEffect(() => {
@@ -393,6 +394,7 @@ export default function Plugin() {
                 {plugin.version && <Text type="secondary">{t('version', { version: plugin.version })}</Text>}
                 {plugin.author && <Text type="secondary">{t('author', { author: plugin.author })}</Text>}
                 {plugin.company && <Tag>{t('company')}</Tag>}
+                {builtin && <Tag>{t('builtin')}</Tag>}
                 {contents.homepage && (
                   <a href={contents.homepage} rel="noreferrer" target="_blank">
                     <Flexbox align="center" gap={4} horizontal>
@@ -406,21 +408,23 @@ export default function Plugin() {
           </Flexbox>
           <Flexbox align="center" gap={8} horizontal style={{ flex: 'none' }}>
             <Enabled onDone={reloadAll} plugin={plugin} />
-            {plugin.source && (
+            {!builtin && !plugin.company && plugin.source && (
               <Action do={update} label={t('update')} needs="plugins:manage" success={t('updated')} />
             )}
-            <Action
-              confirm={{ content: t('delete.content'), title: t('delete.title', { name: plugin.title || name }) }}
-              danger
-              do={async () => {
-                await call(api.DELETE('/v1/plugins/items/{name}', { params: { path: { name } } }));
-                refreshMenu();
-                navigate('/plugins');
-              }}
-              label={t('remove')}
-              needs="plugins:manage"
-              success={t('removed')}
-            />
+            {!builtin && !plugin.company && (
+              <Action
+                confirm={{ content: t('delete.content'), title: t('delete.title', { name: plugin.title || name }) }}
+                danger
+                do={async () => {
+                  await call(api.DELETE('/v1/plugins/items/{name}', { params: { path: { name } } }));
+                  refreshMenu();
+                  navigate('/plugins');
+                }}
+                label={t('remove')}
+                needs="plugins:manage"
+                success={t('removed')}
+              />
+            )}
           </Flexbox>
         </Flexbox>
         {plugin.description && <Text>{plugin.description}</Text>}

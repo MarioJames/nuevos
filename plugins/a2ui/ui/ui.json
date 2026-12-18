@@ -1,0 +1,5 @@
+{
+  "slots": [
+    { "into": "chat.block", "match": "plugins__a2ui__render", "view": "Block" }
+  ]
+}

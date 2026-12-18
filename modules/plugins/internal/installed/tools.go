@@ -29,6 +29,9 @@ func (s *Service) availableSkills(ctx context.Context, tenant string, grant json
 		return nil, err
 	}
 	for _, p := range rows {
+		if _, isBuiltin := s.builtinByName(p.Name); isBuiltin {
+			continue
+		}
 		if !pack.Granted(grant, p.Name) {
 			continue
 		}
@@ -37,6 +40,9 @@ func (s *Service) availableSkills(ctx context.Context, tenant string, grant json
 		}
 	}
 	for _, f := range s.company {
+		if _, isBuiltin := s.builtinByName(f.Plugin.Name); isBuiltin {
+			continue
+		}
 		if !s.companyAllowed(f, tenant) {
 			continue
 		}
@@ -44,6 +50,19 @@ func (s *Service) availableSkills(ctx context.Context, tenant string, grant json
 		if !pack.Granted(grant, p.Name) {
 			continue
 		}
+		for _, sk := range p.Skills {
+			out = append(out, skillEntry{plugin: p.Name, skill: sk})
+		}
+	}
+	enabled, err := s.enabledBuiltins(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range enabled {
+		if !pack.Granted(grant, e.def.Name) {
+			continue
+		}
+		p := normalize(e.found.Plugin)
 		for _, sk := range p.Skills {
 			out = append(out, skillEntry{plugin: p.Name, skill: sk})
 		}
@@ -59,8 +78,9 @@ func (s *Service) Tools(ctx context.Context, scope module.Scope) ([]module.Tool,
 	if err != nil {
 		return nil, err
 	}
+	out := []module.Tool{}
 	if len(skills) == 0 {
-		return []module.Tool{}, nil
+		return s.builtinTools(ctx, scope, out)
 	}
 	lines := make([]string, 0, len(skills))
 	for _, e := range skills {
@@ -69,7 +89,7 @@ func (s *Service) Tools(ctx context.Context, scope module.Scope) ([]module.Tool,
 	description := "Read an available skill: without path it returns the instructions and the list of its files, " +
 		"with path it returns the text of that file. The files of each skill are in the sandbox under " +
 		module.PluginRoot + "/<plugin>/ when a sandbox is available.\n\nAvailable skills:\n" + strings.Join(lines, "\n")
-	return []module.Tool{{
+	out = append(out, module.Tool{
 		Name:        Skill,
 		Description: description,
 		Parameters: json.RawMessage(`{"type":"object","properties":{` +
@@ -78,11 +98,45 @@ func (s *Service) Tools(ctx context.Context, scope module.Scope) ([]module.Tool,
 			`"required":["name"]}`),
 		Needs:      "read",
 		Repeatable: true,
-	}}, nil
+	})
+	return s.builtinTools(ctx, scope, out)
+}
+
+// builtinTools appends the local tools of the builtin plugins that are
+// enabled and granted for the scope. The engine prefixes them with the
+// module name, so they arrive as plugins__<plugin>__<tool>.
+func (s *Service) builtinTools(ctx context.Context, scope module.Scope, out []module.Tool) ([]module.Tool, error) {
+	enabled, err := s.enabledBuiltins(ctx, scope.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range enabled {
+		if e.def.Tools == nil || !pack.Granted(scope.Grant, e.def.Name) {
+			continue
+		}
+		for _, t := range e.def.Tools() {
+			t.Name = e.def.Name + "__" + t.Name
+			out = append(out, t)
+		}
+	}
+	return out, nil
 }
 
 func (s *Service) Call(ctx context.Context, scope module.Scope, name, arguments string) (string, error) {
 	if name != Skill {
+		if e, tool, ok := s.parseBuiltinTool(name); ok {
+			if !pack.Granted(scope.Grant, e.def.Name) {
+				return "", fmt.Errorf("there is no tool %q", name)
+			}
+			enabled, isBuiltin, err := s.builtinEnabled(ctx, scope.Tenant, e.def.Name)
+			if err != nil {
+				return "", err
+			}
+			if !isBuiltin || !enabled || e.def.Call == nil {
+				return "", fmt.Errorf("there is no tool %q", name)
+			}
+			return e.def.Call(ctx, scope, tool, arguments)
+		}
 		return "", fmt.Errorf("unknown tool %q", name)
 	}
 	var args struct {
@@ -203,6 +257,16 @@ func resolveSkillFile(plugin, skillPath, requested string) (string, error) {
 }
 
 func (s *Service) toolPlugin(ctx context.Context, tenant, name string) (pack.Plugin, pack.Files, bool, error) {
+	if e, isBuiltin := s.builtinByName(name); isBuiltin {
+		enabled, _, err := s.builtinEnabled(ctx, tenant, name)
+		if err != nil {
+			return pack.Plugin{}, nil, false, err
+		}
+		if !enabled {
+			return pack.Plugin{}, nil, false, nil
+		}
+		return normalize(e.found.Plugin), e.found.Files, true, nil
+	}
 	p, ok, err := s.dbPlugin(ctx, tenant, name)
 	if err != nil {
 		return pack.Plugin{}, nil, false, err

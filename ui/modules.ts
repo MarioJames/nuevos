@@ -4,7 +4,7 @@ import { basename, join, resolve, sep } from 'node:path';
 
 import type { Plugin } from 'vite';
 
-import { extra as extraDirs, read, ROOT, SHELL, types } from './declare.ts';
+import { extra as extraDirs, PLUGINS_ROOT, read, ROOT, SHELL, types } from './declare.ts';
 
 const TYPES = resolve(import.meta.dirname, 'src/types.gen.ts');
 const SDK = resolve(import.meta.dirname, 'src/sdk.tsx');
@@ -13,6 +13,7 @@ const EXTRA = extraDirs();
 /** The module whose ui/ directory holds this file, in this repository or in an extra directory. */
 const owner = (file: string) => {
   if (file.startsWith(ROOT + sep)) return file.slice(ROOT.length + 1).split(sep)[0];
+  if (file.startsWith(PLUGINS_ROOT + sep)) return file.slice(PLUGINS_ROOT.length + 1).split(sep)[0];
   for (const dir of EXTRA) if (file.startsWith(dir + sep)) return basename(dir);
   return undefined;
 };
@@ -28,7 +29,12 @@ export function modules(): Plugin {
   let d: ReturnType<typeof read>;
   let tempTypes = '';
   let tempDir = '';
-  const packed = () => d.modules.filter((m) => m.name === SHELL || !only || only.includes(m.name));
+  const packed = () =>
+    d.modules.filter((m) => {
+      if (m.name === SHELL) return true;
+      if (m.firstPartyPlugin) return !only || only.includes('plugins');
+      return !only || only.includes(m.name);
+    });
   return {
     name: 'nuevos-modules',
     configResolved({ command, logger }) {
@@ -91,7 +97,7 @@ export function modules(): Plugin {
             return `{ icon: ${icon}, into: ${s(into)}, match: ${s(match)}, module: ${s(m.name)}, needs: ${s(needs)}, order: ${order ?? 99}, title: ${s(title)}, view: lazy(() => import(${s(file)})) }`;
           });
           const entries = m.entries && `{ load: () => import(${s(m.entries.file)}), needs: ${s(m.entries.needs)} }`;
-          return `{ entries: ${entries}, name: ${s(m.name)}, pages: [${pages}], slots: [${slots}] }`;
+          return `{ entries: ${entries}, firstPartyPlugin: ${Boolean(m.firstPartyPlugin)}, name: ${s(m.name)}, pages: [${pages}], slots: [${slots}] }`;
         });
         return `import { lazy } from 'react';\nimport { ${[...icons]} } from 'lucide-react';\nexport const areas = ${s(d.areas)};\nexport default [${list.join(',\n')}];`;
       }

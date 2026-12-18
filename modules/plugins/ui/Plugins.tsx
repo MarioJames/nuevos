@@ -342,6 +342,7 @@ function Card({
         </Flexbox>
         <Flexbox align="center" gap={6} horizontal wrap="wrap">
           {plugin.company && <Tag>{t('company')}</Tag>}
+          {plugin.builtin && <Tag>{t('builtin')}</Tag>}
           {tags.map((tag) => (
             <Tag key={tag}>{tag}</Tag>
           ))}

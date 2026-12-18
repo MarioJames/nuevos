@@ -484,6 +484,22 @@ export interface paths {
         patch: operations["plugins-patch-items-name"];
         trace?: never;
     };
+    "/v1/plugins/items/{name}/block-action": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["plugins-post-items-name-block-action"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/plugins/items/{name}/permissions": {
         parameters: {
             query?: never;
@@ -681,6 +697,13 @@ export interface components {
                 [key: string]: string;
             };
         };
+        BlockActionInputBody: {
+            action: string;
+            call_id: string;
+            message: string;
+            payload?: unknown;
+            run_id: string;
+        };
         ChangeBody: {
             enabled: boolean;
         };
@@ -842,6 +865,9 @@ export interface components {
             title: string;
             url: string;
         };
+        InstalledBlockActionOutput: {
+            ok: boolean;
+        };
         InstalledChoice: {
             description: string;
             name: string;
@@ -862,6 +888,8 @@ export interface components {
             agents: number;
             app: boolean;
             author: string;
+            /** @description first-party plugin shipped with nuevos; can be switched on or off, cannot be removed */
+            builtin: boolean;
             /** @description the company provides it: it is always on and cannot be changed */
             company: boolean;
             description: string;
@@ -2607,6 +2635,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InstalledPlugin"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "plugins-post-items-name-block-action": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BlockActionInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstalledBlockActionOutput"];
                 };
             };
             /** @description Error */

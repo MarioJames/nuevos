@@ -14,7 +14,7 @@ import {
   Text,
   toast,
 } from '@lobehub/ui';
-import { MatchSlot, send, useSignal, useT } from '@nuevos/ui';
+import { MatchSlot, send, useMatchNames, useSignal, useT } from '@nuevos/ui';
 import {
   ArrowDown,
   Check,
@@ -291,6 +291,7 @@ function ApprovalCard({ onDecide, step, t }: { onDecide: (approved: boolean) => 
 
 export default function Conversation() {
   const t = useT('chat');
+  const blockTools = useMatchNames('chat.block');
   const { id } = useParams();
   const navigate = useNavigate();
   const conv = useSWR(id ? ['chat/conversation', id] : null, () => getConversation(id!));
@@ -351,6 +352,16 @@ export default function Conversation() {
       cancelAnimationFrame(frame);
     };
   }, [runId, round]);
+
+  // Re-open the event stream when an interactive block resumes a settled run.
+  useEffect(() => {
+    if (!runId) return;
+    const onAction = (event: Event) => {
+      if ((event as CustomEvent<{ runId?: string }>).detail?.runId === runId) setRound((n) => n + 1);
+    };
+    window.addEventListener('nuevos:block-action', onAction);
+    return () => window.removeEventListener('nuevos:block-action', onAction);
+  }, [runId]);
 
   const folded = useMemo(() => fold(events), [events]);
   const status = folded.status || conv.data?.status || '';
@@ -622,9 +633,17 @@ export default function Conversation() {
           const fullText = `${answer.text}${answer.streaming}`;
           return (
             <Flexbox gap={12} key={`a-${answer.seq ?? i}`}>
-              <Steps busy={i === lastAnswerAt && !settled} steps={answer.steps.filter((s) => s.name !== 'runs__plan' && s.name !== 'runs__ask')} t={t} />
+              <Steps busy={i === lastAnswerAt && !settled} steps={answer.steps.filter((s) => s.name !== 'runs__plan' && s.name !== 'runs__ask' && !blockTools.has(s.name))} t={t} />
               {answer.steps.map((step) =>
-                step.name === 'runs__plan' && step.callId === latestPlanCall && step.plan ? (
+                blockTools.has(step.name) ? (
+                  <MatchSlot
+                    data={{ arguments: step.arguments, callId: step.callId, result: step.result ?? '', runId: runId ?? '', state: step.state }}
+                    fallback={null}
+                    key={step.callId}
+                    match={step.name}
+                    name="chat.block"
+                  />
+                ) : step.name === 'runs__plan' && step.callId === latestPlanCall && step.plan ? (
                   <PlanList key={step.callId} steps={step.plan} t={t} />
                 ) : step.name !== 'runs__ask' || !step.ask?.length ? null : step.result !== undefined ? (
                   <AskDone key={step.callId} step={step} />

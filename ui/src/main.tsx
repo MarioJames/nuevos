@@ -127,7 +127,7 @@ const Shell = () => {
   return (
     <Me value={me}>
       {/* Packaged here and switched on at the server. */}
-      <Modules value={packaged.filter((m) => m.name === SHELL || me.modules.includes(m.name))}>
+      <Modules value={packaged.filter((m) => m.name === SHELL || me.modules.includes(m.name) || (m.firstPartyPlugin && me.modules.includes('plugins')))}>
         <Entries>
           <Frame />
         </Entries>

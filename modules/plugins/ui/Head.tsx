@@ -15,7 +15,7 @@ export function PluginMark({ plugin, size }: { plugin: Plugin; size: number }) {
   );
 }
 
-/** The switch of a plugin. The company decides about its own plugins in the configuration. */
+/** The switch of a plugin. The company decides about its own plugins in the configuration; a built-in plugin can be switched on or off here. */
 export function Enabled({ onDone, plugin }: { onDone: () => Promise<void>; plugin: Plugin }) {
   const t = useT('plugins');
   const can = useCan('plugins:manage');
@@ -35,7 +35,7 @@ export function Enabled({ onDone, plugin }: { onDone: () => Promise<void>; plugi
   return (
     <Switch
       checked={next ?? plugin.enabled}
-      disabled={plugin.company}
+      disabled={plugin.company && !plugin.builtin}
       loading={next !== undefined}
       onChange={(enabled) => void toggle(enabled)}
       title={t('enabled')}

@@ -4,7 +4,8 @@ import {
   type LucideIcon, Mail, Map, MessageSquare, Package, Phone, ShoppingCart, Table, Truck, Users, Wrench,
 } from 'lucide-react';
 
-export type Plugin = Schemas['InstalledPlugin'];
+// `builtin` is optional until the generated schemas include it.
+export type Plugin = Schemas['InstalledPlugin'] & { builtin?: boolean };
 export type Detail = Schemas['InstalledDetail'];
 export type Pack = Schemas['PackPlugin'];
 export type Connection = Schemas['ConnectConnection'];

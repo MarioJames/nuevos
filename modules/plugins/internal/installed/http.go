@@ -72,6 +72,9 @@ func (s *Service) Routes(api *server.Group) {
 	server.Handle(api, "PUT /items/{name}/permissions", "manage", func(ctx context.Context, me *server.Caller, in *allowPermissions) (Detail, error) {
 		return s.allowPermissions(ctx, me, in.Name, in.Body.Permissions)
 	})
+	server.Handle(api, "POST /items/{name}/block-action", "write", func(ctx context.Context, me *server.Caller, in *blockActionInput) (blockActionOutput, error) {
+		return s.blockAction(ctx, me, in)
+	}, server.Owned)
 	server.Handle(api, "POST /imports/file", "manage", func(ctx context.Context, me *server.Caller, in *fromFile) (Imported, error) {
 		return s.importFile(ctx, me, in)
 	}, server.MaxBody(maxUpload+1<<20))

@@ -117,18 +117,41 @@ func (s *Service) listItems(ctx context.Context, tenant string) (server.List[Plu
 	if err != nil {
 		return server.List[Plugin]{}, err
 	}
-	items := make([]Plugin, 0, len(rows)+len(s.company))
+	items := make([]Plugin, 0, len(rows)+len(s.company)+len(s.builtins))
 	for _, p := range rows {
+		if _, isBuiltin := s.builtinByName(p.Name); isBuiltin {
+			continue
+		}
 		items = append(items, installedPlugin(p))
 	}
 	for _, f := range s.company {
+		if _, isBuiltin := s.builtinByName(f.Plugin.Name); isBuiltin {
+			continue
+		}
 		if s.companyAllowed(f, tenant) {
 			items = append(items, companyPlugin(f))
 		}
 	}
+	builtins, err := s.builtinItems(ctx, tenant)
+	if err != nil {
+		return server.List[Plugin]{}, err
+	}
+	items = append(items, builtins...)
+	// Company plugins first, then the builtin ones, then the installed ones;
+	// within each group by title.
+	rank := func(p Plugin) int {
+		switch {
+		case p.Company:
+			return 0
+		case p.Builtin:
+			return 1
+		default:
+			return 2
+		}
+	}
 	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].Company != items[j].Company {
-			return items[i].Company
+		if rank(items[i]) != rank(items[j]) {
+			return rank(items[i]) < rank(items[j])
 		}
 		a, b := strings.ToLower(items[i].Title), strings.ToLower(items[j].Title)
 		if a != b {
@@ -143,6 +166,9 @@ func (s *Service) listItems(ctx context.Context, tenant string) (server.List[Plu
 }
 
 func (s *Service) detail(ctx context.Context, tenant, name string) (Detail, error) {
+	if e, isBuiltin := s.builtinByName(name); isBuiltin {
+		return s.builtinDetail(ctx, tenant, e)
+	}
 	p, ok, err := s.dbPlugin(ctx, tenant, name)
 	if err != nil {
 		return Detail{}, err
@@ -219,6 +245,9 @@ func (s *Service) save(ctx context.Context, me *server.Caller, source string, fo
 		seen[name] = true
 		if _, ok := s.companyByName(name); ok {
 			return nil, server.Conflict(fmt.Sprintf("a plugin named %q is provided by the company", name))
+		}
+		if _, ok := s.builtinByName(name); ok {
+			return nil, server.Conflict(fmt.Sprintf("a plugin named %q is a built-in plugin", name))
 		}
 	}
 	installed := []Plugin{}
@@ -327,6 +356,9 @@ func (s *Service) apps(ctx context.Context, tenant string) (server.List[App], er
 }
 
 func (s *Service) setEnabled(ctx context.Context, tenant, name string, enabled bool) (Plugin, error) {
+	if e, isBuiltin := s.builtinByName(name); isBuiltin {
+		return s.setBuiltinEnabled(ctx, tenant, e, enabled)
+	}
 	_, ok, err := getDBPlugin(ctx, s.DB, tenant, name)
 	if err != nil {
 		return Plugin{}, err
@@ -349,6 +381,9 @@ func (s *Service) setEnabled(ctx context.Context, tenant, name string, enabled b
 }
 
 func (s *Service) remove(ctx context.Context, me *server.Caller, name string) error {
+	if _, isBuiltin := s.builtinByName(name); isBuiltin {
+		return server.Fail(409, "conflict", "a built-in plugin cannot be removed")
+	}
 	if _, allowed := s.companyAllowedByName(me.Tenant, name); allowed {
 		return server.Conflict("plugins provided by the company cannot be removed")
 	}
@@ -370,6 +405,13 @@ func (s *Service) remove(ctx context.Context, me *server.Caller, name string) er
 }
 
 func (s *Service) allowPermissions(ctx context.Context, me *server.Caller, name string, perms server.Grants) (Detail, error) {
+	if e, isBuiltin := s.builtinByName(name); isBuiltin {
+		if !maps.Equal(nonNilGrants(perms), nonNilGrants(normalize(e.found.Plugin).Permissions)) {
+			return Detail{}, server.Conflict("the permissions have changed since it was opened")
+		}
+		// Already agreed, like a plugin of the company: nothing is stored.
+		return s.detail(ctx, me.Tenant, name)
+	}
 	p, ok, err := s.dbPlugin(ctx, me.Tenant, name)
 	if err != nil {
 		return Detail{}, err
@@ -414,6 +456,9 @@ func (s *Service) uniqueName(ctx context.Context, tenant, base string) (string, 
 			candidate = prefix + suffix
 		}
 		if _, ok := s.companyByName(candidate); ok {
+			continue
+		}
+		if _, ok := s.builtinByName(candidate); ok {
 			continue
 		}
 		var exists bool

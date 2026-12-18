@@ -8,6 +8,7 @@
   "manage.note": "安装和管理插件需要管理员权限。",
   "enabled": "启用",
   "company": "公司提供",
+  "builtin": "内置",
   "tag.skills": "技能 {{count}}",
   "tag.servers": "服务 {{count}}",
   "tag.agents": "助理 {{count}}",

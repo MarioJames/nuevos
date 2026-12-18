@@ -426,6 +426,39 @@ func (s *service) Delete(ctx context.Context, by server.Identity, id string) err
 	return s.store.Delete(ctx, id)
 }
 
+// Send implements module.Runner. It checks runs:write and run ownership before
+// delivering a follow-up message to the run.
+func (s *service) Send(ctx context.Context, by server.Identity, id, message string) error {
+	if strings.TrimSpace(message) == "" {
+		return server.Invalid("message is required")
+	}
+	who, err := s.rights(ctx, by)
+	if err != nil {
+		return err
+	}
+	if _, ok := who.Allow("runs:write", true); !ok {
+		return server.Fail(http.StatusForbidden, "forbidden", "missing permission runs:write")
+	}
+	row, err := s.store.Run(ctx, by.Tenant, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return server.Fail(http.StatusNotFound, "not_found", "there is no such run")
+		}
+		return err
+	}
+	if by.Subject != "" && row.Subject != by.Subject {
+		return server.Fail(http.StatusNotFound, "not_found", "there is no such run")
+	}
+	_, _, err = s.engine.Input(ctx, by.Tenant, id, run.Input{Message: message})
+	if err != nil {
+		if se, ok := errors.AsType[*run.StateError](err); ok {
+			return server.Fail(http.StatusConflict, "conflict", se.Error())
+		}
+		return err
+	}
+	return nil
+}
+
 // Complete implements module.Models. It is not a run: no run is stored, but
 // its tokens count in usage.
 func (s *service) Complete(ctx context.Context, by server.Identity, system, user string) (string, error) {

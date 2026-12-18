@@ -1,0 +1,5 @@
+{
+  "loading": "Rendering card…",
+  "render_failed": "Could not render card",
+  "action_failed": "Could not send card action"
+}

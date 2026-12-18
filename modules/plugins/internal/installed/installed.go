@@ -29,6 +29,7 @@ type Plugin struct {
 	Author      string    `json:"author"`
 	Source      string    `json:"source" doc:"the address it came from, empty for an uploaded file"`
 	Company     bool      `json:"company" doc:"the company provides it: it is always on and cannot be changed"`
+	Builtin     bool      `json:"builtin" doc:"first-party plugin shipped with nuevos; can be switched on or off, cannot be removed"`
 	Enabled     bool      `json:"enabled"`
 	Skills      int       `json:"skills"`
 	Servers     int       `json:"servers"`
@@ -74,25 +75,47 @@ type Service struct {
 	Allow []netip.Prefix // see package public
 	// Forget removes connections and secrets when a plugin goes.
 	Forget func(ctx context.Context, tx pgx.Tx, tenant, plugin string) error
+	// Offers resolves the engine's Runner for the block-action proxy. It is
+	// wired by the module opener; modules open in any order, so the Runner
+	// is looked up when a request comes in, not here.
+	Offers *module.Offers
+	// Signal tells the open pages of a tenant that the builtin states of
+	// this module changed, once their transaction commits.
+	Signal func(ctx context.Context, tx pgx.Tx, tenant, subject string) error
 
-	company []pack.Found
-	allow   map[string][]string
+	company  []pack.Found
+	allow    map[string][]string
+	builtins []builtinEntry
 }
 
 // Plugins returns what a workspace can use right now: switched on, or the company's.
+// Builtin plugins count only while they are enabled for the tenant.
 func (s *Service) Plugins(ctx context.Context, tenant string) ([]pack.Installed, error) {
 	rows, err := s.dbPlugins(ctx, tenant, true)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]pack.Installed, 0, len(rows)+len(s.company))
+	out := make([]pack.Installed, 0, len(rows)+len(s.company)+len(s.builtins))
 	for _, p := range rows {
+		if _, isBuiltin := s.builtinByName(p.Name); isBuiltin {
+			continue
+		}
 		out = append(out, pack.Installed{Plugin: p.Contents})
 	}
 	for _, f := range s.company {
+		if _, isBuiltin := s.builtinByName(f.Plugin.Name); isBuiltin {
+			continue
+		}
 		if s.companyAllowed(f, tenant) {
 			out = append(out, pack.Installed{Plugin: normalize(f.Plugin), Company: true})
 		}
+	}
+	enabled, err := s.enabledBuiltins(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range enabled {
+		out = append(out, pack.Installed{Plugin: normalize(e.found.Plugin)})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Plugin.Name < out[j].Plugin.Name })
 	return out, nil
@@ -114,6 +137,9 @@ func (s *Service) PluginFiles(ctx context.Context, tenant string, grant json.Raw
 			rows.Close()
 			return nil, err
 		}
+		if _, isBuiltin := s.builtinByName(plugin); isBuiltin {
+			continue
+		}
 		if !pack.Granted(grant, plugin) {
 			continue
 		}
@@ -128,6 +154,9 @@ func (s *Service) PluginFiles(ctx context.Context, tenant string, grant json.Raw
 	}
 	rows.Close()
 	for _, f := range s.company {
+		if _, isBuiltin := s.builtinByName(f.Plugin.Name); isBuiltin {
+			continue
+		}
 		if !s.companyAllowed(f, tenant) || !pack.Granted(grant, f.Plugin.Name) {
 			continue
 		}
@@ -136,6 +165,21 @@ func (s *Service) PluginFiles(ctx context.Context, tenant string, grant json.Raw
 				data = []byte{}
 			}
 			files[f.Plugin.Name+"/"+path] = data
+		}
+	}
+	enabled, err := s.enabledBuiltins(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range enabled {
+		if !pack.Granted(grant, e.def.Name) {
+			continue
+		}
+		for path, data := range e.found.Files {
+			if data == nil {
+				data = []byte{}
+			}
+			files[e.def.Name+"/"+path] = data
 		}
 	}
 	return files, nil
@@ -148,6 +192,9 @@ func (s *Service) PluginAgents(ctx context.Context, tenant string) ([]module.Plu
 		return nil, err
 	}
 	for _, p := range rows {
+		if _, isBuiltin := s.builtinByName(p.Name); isBuiltin {
+			continue
+		}
 		title := titleOf(p.Contents, p.Name)
 		for _, a := range p.Contents.Agents {
 			var data []byte
@@ -163,6 +210,9 @@ func (s *Service) PluginAgents(ctx context.Context, tenant string) ([]module.Plu
 		}
 	}
 	for _, f := range s.company {
+		if _, isBuiltin := s.builtinByName(f.Plugin.Name); isBuiltin {
+			continue
+		}
 		if !s.companyAllowed(f, tenant) {
 			continue
 		}
@@ -172,6 +222,20 @@ func (s *Service) PluginAgents(ctx context.Context, tenant string) ([]module.Plu
 			out = append(out, module.PluginAgent{
 				ID: p.Name + ":" + a.Name, Plugin: title, Name: a.Name, Description: a.Description,
 				System: pack.Instructions(p.Name, f.Files[a.Path]),
+			})
+		}
+	}
+	enabled, err := s.enabledBuiltins(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range enabled {
+		p := normalize(e.found.Plugin)
+		title := titleOf(p, p.Name)
+		for _, a := range p.Agents {
+			out = append(out, module.PluginAgent{
+				ID: p.Name + ":" + a.Name, Plugin: title, Name: a.Name, Description: a.Description,
+				System: pack.Instructions(p.Name, e.found.Files[a.Path]),
 			})
 		}
 	}

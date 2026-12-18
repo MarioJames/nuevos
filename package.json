@@ -5,9 +5,10 @@
   "packageManager": "pnpm@12.29.0",
   "scripts": {
     "types": "bunx openapi-typescript@7 openapi.json -o ui/src/api.gen.ts && bun ui/types.ts",
-    "test": "bun test ui modules"
+    "test": "bun test ui modules plugins"
   },
   "devDependencies": {
+    "@lobehub/a2ui": "^1.11.0",
     "@lobehub/fluent-emoji": "^5.0.1",
     "@lobehub/icons": "^6.21.0",
     "@lobehub/ui": "^6.31.0",

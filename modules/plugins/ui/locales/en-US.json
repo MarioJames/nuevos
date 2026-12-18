@@ -8,6 +8,7 @@
   "manage.note": "Installing and managing plugins requires administrator permission.",
   "enabled": "Enabled",
   "company": "Provided by the company",
+  "builtin": "Built-in",
   "tag.skills": "Skills {{count}}",
   "tag.servers": "Services {{count}}",
   "tag.agents": "Assistants {{count}}",

@@ -125,6 +125,12 @@ type Runner interface {
 	Delete(ctx context.Context, by server.Identity, id string) error
 }
 
+// RunSender delivers a follow-up message to an existing run on behalf of the
+// person who owns it. The engine offers it alongside Runner.
+type RunSender interface {
+	Send(ctx context.Context, by server.Identity, id, message string) error
+}
+
 // Models answers short requests around a run, such as naming a conversation.
 // The engine offers it. A call is not a run, but its tokens count in usage
 // under the model that answered.

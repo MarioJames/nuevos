@@ -35,3 +35,13 @@ CREATE TABLE plugins.connections (
   checked_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant, plugin, server, subject)
 );
+
+-- Persisted enable/disable toggle overrides for first-party builtin plugins
+-- shipped under the repository's top-level plugins/ directory.
+CREATE TABLE plugins.builtin_states (
+  tenant text NOT NULL,
+  name text NOT NULL,
+  enabled boolean NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant, name)
+);

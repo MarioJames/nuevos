@@ -5,7 +5,12 @@
     { "path": "/:id", "view": "Conversation", "whole": true, "side": "Topics" }
   ],
   "opens": {
-    "step": { "shape": "match", "props": { "arguments": "string", "result": "string", "state": "string" } }
+    "step": { "shape": "match", "props": { "arguments": "string", "result": "string", "state": "string" } },
+    "block": {
+      "shape": "match",
+      "firstPartyOnly": true,
+      "props": { "arguments": "string", "callId": "string", "result": "string", "runId": "string", "state": "string" }
+    }
   },
   "slots": [
     { "into": "system.sidebar", "title": "recent", "view": "Recent", "order": 1 },

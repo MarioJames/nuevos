@@ -21,6 +21,7 @@
   },
   "include": [
     "ui",
-    "modules/*/ui"
+    "modules/*/ui",
+    "plugins/*/ui"
   ]
 }

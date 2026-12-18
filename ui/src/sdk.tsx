@@ -28,6 +28,7 @@ export interface Entry {
 /** What ui.json becomes. */
 export interface UiModule {
   entries?: { load: () => Promise<{ default: (language: string) => Promise<Entry[]> }>; needs?: Permission };
+  firstPartyPlugin?: boolean;
   name: string;
   pages: {
     area: string;
@@ -54,4 +55,4 @@ export { Group, Mark, MARK_COLORS, Row, Side } from './frame';
 export { find, languages, setLanguage, text, useLanguage, useT } from './i18n';
 export { Action, DialogAction, ListPage, UploadAction, useCan } from './kit';
 export { useSignal } from './signals';
-export { MatchSlot, PanelSlot, Slot, type SlotProps } from './slots';
+export { type BlockActionInput, MatchSlot, PanelSlot, Slot, type SlotProps, useBlockAction, useMatchNames } from './slots';

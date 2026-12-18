@@ -24,8 +24,11 @@ func Open(ctx context.Context, d module.Deps) (module.Parts, error) {
 	if err := d.Migrate(ctx, store.Migrations); err != nil {
 		return module.Parts{}, err
 	}
-	own := &installed.Service{DB: d.DB, Allow: d.Networks}
+	own := &installed.Service{DB: d.DB, Allow: d.Networks, Offers: d.Offers, Signal: d.Signal}
 	if err := own.Company(cfg.Dir, cfg.Allow); err != nil {
+		return module.Parts{}, err
+	}
+	if err := own.LoadBuiltins(module.BuiltinPlugins()); err != nil {
 		return module.Parts{}, err
 	}
 	tokens := &token.Service{DB: d.DB, Secrets: d.Secrets, Offers: d.Offers, URL: d.URL, Plugins: own}
@@ -59,7 +62,7 @@ func (t toolset) Brief(ctx context.Context, s module.Scope) (string, error) {
 }
 
 func (t toolset) Call(ctx context.Context, s module.Scope, name, arguments string) (string, error) {
-	if name == installed.Skill {
+	if name == installed.Skill || t.own.HasBuiltinTool(name) {
 		return t.own.Call(ctx, s, name, arguments)
 	}
 	return t.remote.Call(ctx, s, name, arguments)

@@ -168,6 +168,39 @@
         ],
         "type": "object"
       },
+      "BlockActionInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "call_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "message": {
+            "maxLength": 16384,
+            "minLength": 1,
+            "type": "string"
+          },
+          "payload": {},
+          "run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "call_id",
+          "action",
+          "message"
+        ],
+        "type": "object"
+      },
       "ChangeBody": {
         "additionalProperties": false,
         "properties": {
@@ -763,6 +796,18 @@
         ],
         "type": "object"
       },
+      "InstalledBlockActionOutput": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      },
       "InstalledChoice": {
         "additionalProperties": false,
         "properties": {
@@ -845,6 +890,10 @@
           "author": {
             "type": "string"
           },
+          "builtin": {
+            "description": "first-party plugin shipped with nuevos; can be switched on or off, cannot be removed",
+            "type": "boolean"
+          },
           "company": {
             "description": "the company provides it: it is always on and cannot be changed",
             "type": "boolean"
@@ -889,6 +938,7 @@
           "author",
           "source",
           "company",
+          "builtin",
           "enabled",
           "skills",
           "servers",
@@ -3957,6 +4007,58 @@
           "plugins"
         ],
         "x-permission": "plugins:manage"
+      }
+    },
+    "/v1/plugins/items/{name}/block-action": {
+      "post": {
+        "operationId": "plugins-post-items-name-block-action",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlockActionInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstalledBlockActionOutput"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "plugins"
+        ],
+        "x-owned": true,
+        "x-permission": "plugins:write"
       }
     },
     "/v1/plugins/items/{name}/permissions": {

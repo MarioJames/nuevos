@@ -6,6 +6,8 @@ import { basename, resolve } from 'node:path';
 import * as icons from 'lucide-react';
 
 export const ROOT = resolve(import.meta.dirname, '../modules');
+/** Directories of first-party plugins shipped by this repository, each with an optional ui/ui.json. */
+export const PLUGINS_ROOT = resolve(import.meta.dirname, '../plugins');
 /** Directories of modules outside this repository, comma-separated in NUEVOS_EXTRA (set by cmd/pack). */
 export const extra = () => (process.env.NUEVOS_EXTRA ?? '').split(',').filter(Boolean).map((d) => resolve(d));
 /** The shell declares its own pages and texts in the same way. */
@@ -30,6 +32,8 @@ interface Page {
  */
 const SHAPES = ['actions', 'panels', 'sections', 'match'];
 interface Opening {
+  /** Only a first-party plugin under plugins/<name>/ui may fill this slot. */
+  firstPartyOnly?: boolean;
   props: Record<string, 'boolean' | 'number' | 'string'>;
   shape: string;
 }
@@ -54,6 +58,8 @@ export interface Module {
   dir: string;
   /** Of a module outside this repository. */
   extra?: boolean;
+  /** Of a plugin under plugins/<name>/ui. */
+  firstPartyPlugin?: boolean;
   entries?: { file: string; needs?: string };
   locales: Record<string, Texts>;
   name: string;
@@ -73,7 +79,7 @@ const json = (file: string) => {
 const base = (key: string) => key.replace(/_(zero|one|two|few|many|other)$/, '');
 const holes = (text: string) => [...text.matchAll(/\{\{(\w+)/g)].map((m) => m[1]).filter((n) => n !== 'count').sort().join();
 
-export function read(modulesDir = ROOT, dirs: string[] = extra()) {
+export function read(modulesDir = ROOT, dirs: string[] = extra(), pluginsDir = PLUGINS_ROOT) {
   const problems: string[] = [];
   const missing: string[] = [];
   const areas: Record<string, { groups: string[]; path: string }> = json(resolve(import.meta.dirname, 'areas.json'));
@@ -158,6 +164,7 @@ export function read(modulesDir = ROOT, dirs: string[] = extra()) {
     });
     const opens = Object.fromEntries(Object.entries(d.opens ?? {}).map(([s, o]) => [`${name}.${s}`, o]));
     for (const [s, o] of Object.entries(opens)) {
+      known(o, ['firstPartyOnly', 'props', 'shape'], `${at}/ui.json, opens "${s}"`);
       if (!SHAPES.includes(o.shape)) problems.push(`${at}/ui.json: slot "${s}" needs a shape: ${SHAPES.join(', ')}`);
       for (const [k, v] of Object.entries(o.props ?? {})) if (!['boolean', 'number', 'string'].includes(v)) problems.push(`${at}/ui.json: slot "${s}" passes "${k}" as ${v}; pass ids and plain values only`);
     }
@@ -185,17 +192,44 @@ export function read(modulesDir = ROOT, dirs: string[] = extra()) {
     if (name === SHELL || Object.values(areas).some((a) => a.path === `/${name}`)) problems.push(`${name}: the name belongs to the interface`);
     modules.push({ ...load(name, dir, dir), extra: true });
   }
+  if (pluginsDir && existsSync(pluginsDir)) {
+    for (const name of readdirSync(pluginsDir).sort()) {
+      const dir = `${pluginsDir}/${name}/ui`;
+      if (!existsSync(`${dir}/ui.json`)) continue;
+      if (name === SHELL || Object.values(areas).some((a) => a.path === `/${name}`)) {
+        problems.push(`${name}: the name belongs to the interface`);
+        continue;
+      }
+      if (taken.has(name)) {
+        problems.push(`${name}: the name is already used by another module`);
+        continue;
+      }
+      taken.add(name);
+      const m = load(name, dir, dir);
+      if (m.pages.length > 0 || Object.keys(m.opens).length > 0 || m.entries !== undefined)
+        problems.push(`${name}/ui/ui.json: first-party plugins may only declare slots`);
+      modules.push({ ...m, firstPartyPlugin: true });
+    }
+  }
   const opened: Record<string, Opening> = Object.assign({}, ...modules.map((m) => m.opens));
   const matched = new Set<string>();
   for (const m of modules) {
     for (const p of m.slots) {
       const where = `${m.name}/ui/ui.json`;
-      const shape = opened[p.into]?.shape;
+      const opening = opened[p.into];
+      const shape = opening?.shape;
       if (!shape) problems.push(`${where}: nobody opens the slot "${p.into}", only ${Object.keys(opened).join(', ')}`);
+      if (opening?.firstPartyOnly && !m.firstPartyPlugin) problems.push(`${where}: slot "${p.into}" is reserved for first-party plugins`);
       if ((shape === 'panels' || shape === 'sections') && !p.title) problems.push(`${where}: "${p.into}" shows a title, so ${p.view} needs one`);
       if (shape === 'panels' && !p.icon) problems.push(`${where}: "${p.into}" shows an icon, so ${p.view} needs one`);
       if ((shape === 'match') !== Boolean(p.match)) problems.push(`${where}: ${p.view} ${p.match ? 'must not' : 'must'} say what it matches in "${p.into}"`);
-      if (p.match && !p.match.startsWith(`${m.name}__`)) problems.push(`${where}: "${p.match}" belongs to another module`);
+      if (p.match) {
+        if (m.firstPartyPlugin) {
+          if (!p.match.startsWith(`plugins__${m.name}__`)) problems.push(`${where}: "${p.match}" must start with "plugins__${m.name}__"`);
+        } else if (!p.match.startsWith(`${m.name}__`)) {
+          problems.push(`${where}: "${p.match}" belongs to another module`);
+        }
+      }
       if (p.match && matched.has(p.into + p.match)) problems.push(`${where}: two pieces match "${p.match}" in "${p.into}"`);
       if (p.match) matched.add(p.into + p.match);
     }
@@ -216,7 +250,7 @@ export function read(modulesDir = ROOT, dirs: string[] = extra()) {
  */
 export function types(d: ReturnType<typeof read>, withExtra = false) {
   const union = (all: string[]) => all.map((s) => JSON.stringify(s)).join(' | ') || 'never';
-  const own = d.modules.filter((m) => withExtra || !m.extra);
+  const own = d.modules.filter((m) => withExtra || !m.extra || m.firstPartyPlugin);
   return [
     '// Written from the ui.json and locales of all modules. Do not edit.',
     'export interface Texts {',
