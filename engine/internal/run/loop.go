@@ -16,8 +16,14 @@ import (
 )
 
 var (
-	retryDelays   = []time.Duration{time.Second, 4 * time.Second, 15 * time.Second}
-	maxRetryAfter = time.Minute
+	retryDelays = []time.Duration{time.Second, 4 * time.Second, 15 * time.Second}
+	// rateLimitDelay is the wait after retryDelays for a 429 or a 529.
+	rateLimitDelay = 30 * time.Second
+	// rateLimitBudget bounds the total waiting for a 429 or a 529 on one model
+	// call. The wait already spent is checked before another wait is scheduled,
+	// so one final step may take the total a little past the budget.
+	rateLimitBudget = 3 * time.Minute
+	maxRetryAfter   = time.Minute
 )
 
 // storePatience is how long a finished step waits for a database outage.
@@ -212,12 +218,13 @@ func (e *Engine) advance(ctx context.Context, s *session, st step) error {
 
 // call streams one model request and repeats it after temporary failures.
 func (e *Engine) call(ctx context.Context, s *session, r llm.Request, onText func(string)) (llm.Reply, error) {
+	var waited time.Duration
 	for attempt := 0; ; attempt++ {
 		reply, err := e.llm.Stream(ctx, e.Models[s.cfg.Model], r, onText)
-		if err == nil || ctx.Err() != nil || attempt == len(retryDelays) {
+		if err == nil || ctx.Err() != nil {
 			return reply, err
 		}
-		delay, ok := retryDelay(err, attempt)
+		delay, ok := retryDelay(err, attempt, waited)
 		if !ok {
 			return reply, err
 		}
@@ -228,24 +235,48 @@ func (e *Engine) call(ctx context.Context, s *session, r llm.Request, onText fun
 			return llm.Reply{}, ctx.Err()
 		case <-time.After(delay):
 		}
+		waited += delay
 	}
 }
 
-// retryDelay reports whether a failure may go away. Everything but a clear
-// refusal may: network errors, cut streams and overload reported mid-stream.
-func retryDelay(err error, attempt int) (time.Duration, bool) {
-	delay := retryDelays[attempt]
-	delay += rand.N(delay / 2)
+// retryDelay reports whether a failure may go away and how long to wait.
+// Everything but a clear refusal may: network errors, cut streams and
+// overload reported mid-stream get the retries in retryDelays. A 429 or a
+// 529 may keep coming back, in rateLimitDelay steps after retryDelays, until
+// rateLimitBudget has been spent waiting on this call. An overload reported
+// inside a stream reaches here as a *llm.StreamError, not a *llm.StatusError,
+// so it keeps the three retries like every other non-status failure.
+func retryDelay(err error, attempt int, waited time.Duration) (time.Duration, bool) {
 	status, ok := errors.AsType[*llm.StatusError](err)
 	if !ok {
-		return delay, true
+		if attempt >= len(retryDelays) {
+			return 0, false
+		}
+		delay := retryDelays[attempt]
+		return delay + rand.N(delay/2), true
 	}
 	if status.Code != http.StatusTooManyRequests && status.Code != http.StatusRequestTimeout && status.Code < 500 {
 		return 0, false
 	}
+	// 529 is Anthropic's overloaded status; net/http has no constant for it.
+	if rateLimited := status.Code == http.StatusTooManyRequests || status.Code == 529; rateLimited {
+		if waited >= rateLimitBudget {
+			return 0, false
+		}
+	} else if attempt >= len(retryDelays) {
+		return 0, false
+	}
+	base := rateLimitDelay
+	if attempt < len(retryDelays) {
+		base = retryDelays[attempt]
+	}
+	delay := base + rand.N(base/2)
 	if sec, err := strconv.Atoi(status.RetryAfter); err == nil {
 		wait := time.Duration(sec) * time.Second
-		return max(delay, wait), wait <= maxRetryAfter
+		if wait > maxRetryAfter {
+			return 0, false
+		}
+		return max(delay, wait), true
 	}
 	return delay, true
 }
