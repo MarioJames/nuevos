@@ -41,7 +41,9 @@ func (e *Engine) history(ctx context.Context, cfg Config, from From) ([]draft, e
 			if err := json.Unmarshal(ev.Data, &d); err != nil {
 				return nil, err
 			}
-			if old.Model != cfg.Model { // only the model that wrote it can read it
+			// Only the model that wrote it can read it, and Anthropic binds thinking
+			// to the system prompt, which changes with a new brief or new settings.
+			if old.Model != cfg.Model || old.System != cfg.System {
 				d.Replay = nil
 			}
 			out = append(out, draft{ev.Type, d})
