@@ -26,11 +26,7 @@ const Name = "runs"
 // allow. Runs that need longer continue on another instance.
 const drainTimeout = 20 * time.Second
 
-// Peers is how the instances of one deployment reach each other. The key is the
-// service key, which is the same everywhere. URL is the address of this instance.
-type Peers struct{ URL, Key string }
-
-func Open(ctx context.Context, db *pgxpool.Pool, who *server.Server, config json.RawMessage, secrets module.Secrets, toolsets map[string]module.Toolset, offers *module.Offers, publish module.Publish, peers Peers) (http.Handler, func(), error) {
+func Open(ctx context.Context, db *pgxpool.Pool, who *server.Server, config json.RawMessage, secrets module.Secrets, toolsets map[string]module.Toolset, offers *module.Offers, publish module.Publish) (http.Handler, func(), error) {
 	cfg, err := settings.Load(ctx, config, secrets)
 	if err != nil {
 		return nil, nil, err
@@ -42,8 +38,8 @@ func Open(ctx context.Context, db *pgxpool.Pool, who *server.Server, config json
 	st.Publish = func(ctx context.Context, tx pgx.Tx, tenant string, s module.RunStatus) error {
 		return publish(ctx, tx, module.EngineFacts[0], tenant, s)
 	}
-	e := run.NewEngine(st, run.Options{Models: cfg.Models, Default: cfg.Default, Toolsets: toolsets, Rights: who.Rights, URL: peers.URL})
-	handler := api.New(st, e, who, offers, peers.Key)
+	e := run.NewEngine(st, run.Options{Models: cfg.Models, Default: cfg.Default, Toolsets: toolsets, Rights: who.Rights})
+	handler := api.New(st, e, who, offers)
 	who.Permissions = append(who.Permissions, Name+":read", Name+":write")
 	return handler, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), drainTimeout)

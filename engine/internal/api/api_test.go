@@ -147,11 +147,8 @@ func newInstanceWith(t *testing.T, dbURL, modelURL string, opts run.Options, off
 	who := server.New("test", server.Backend(key))
 	opts.Rights = who.Rights
 	srv := httptest.NewUnstartedServer(nil)
-	if opts.URL == "" {
-		opts.URL = "http://" + srv.Listener.Addr().String()
-	}
 	engine := run.NewEngine(st, opts)
-	srv.Config.Handler = api.New(st, engine, who, offers, key)
+	srv.Config.Handler = api.New(st, engine, who, offers)
 	srv.Start()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)

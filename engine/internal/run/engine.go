@@ -11,11 +11,11 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/MarioJames/nuevos/engine/internal/llm"
+	"github.com/MarioJames/nuevos/engine/internal/relay"
 	"github.com/MarioJames/nuevos/engine/internal/store"
 	"github.com/MarioJames/nuevos/module"
 	"github.com/MarioJames/nuevos/server"
@@ -50,8 +50,6 @@ type Options struct {
 	Toolsets map[string]module.Toolset
 	// Rights looks up what the person behind a run may do now.
 	Rights func(context.Context, server.Identity) (*server.Rights, error)
-	// URL is where other instances reach this one. Empty when they cannot.
-	URL string
 }
 
 // worker identifies one loop. A run can wait and start its next loop before the
@@ -62,6 +60,7 @@ type Engine struct {
 	Options
 	id     string // identifies this process as a lease owner
 	store  *store.Store
+	relay  *relay.Relay // live events to and from the other instances
 	llm    *llm.Client
 	hub    hub
 	ctx    context.Context
@@ -80,11 +79,12 @@ func NewEngine(st *store.Store, opts Options) *Engine {
 	opts.Toolsets = sets
 	ctx, cancel := context.WithCancelCause(context.Background())
 	e := &Engine{
-		Options: opts, id: rand.Text() + "@" + opts.URL, store: st, llm: llm.NewClient(), ctx: ctx, cancel: cancel,
+		Options: opts, id: rand.Text(), store: st, relay: relay.New(st.Pool()), llm: llm.NewClient(), ctx: ctx, cancel: cancel,
 		hub:      hub{subs: map[string]map[*Subscription]struct{}{}},
 		sessions: map[string]*session{},
 		working:  map[string]*worker{},
 	}
+	go e.relay.Run(ctx)
 	go e.every(renewEvery, e.renewLeases)
 	go e.every(renewEvery, e.takeOver)
 	go e.every(pollCancel, e.pollCancels)
@@ -106,13 +106,9 @@ func (e *Engine) Working(id string) bool {
 	return e.working[id] != nil
 }
 
-// WorksAt returns the address of the instance that works on a run. It is empty
-// when nobody does, or when that instance cannot be reached by others.
-func (e *Engine) WorksAt(ctx context.Context, id string) (string, error) {
-	owner, err := e.store.Owner(ctx, id)
-	_, url, _ := strings.Cut(owner, "@")
-	return url, err
-}
+// Feed receives the live events of a run from whichever instance works on it,
+// this one included. Use it while this instance does not work on the run.
+func (e *Engine) Feed(id string) *relay.Feed { return e.relay.Subscribe(id) }
 
 // Message is one that a new run begins with.
 type Message struct {
@@ -428,7 +424,7 @@ func (e *Engine) commit(ctx context.Context, s *session, st step) error {
 	case st.status.Settled():
 		e.forget(s)
 	}
-	e.hub.publish(s.id, events...)
+	e.publishStored(s, events)
 	return nil
 }
 
@@ -619,6 +615,8 @@ func (e *Engine) claim() bool {
 			continue
 		}
 		slog.Info("resuming abandoned run", "run", c.ID, "seq", s.seq)
+		// Clients on other instances may hold text of the step that was lost.
+		e.publishRetry(s, 1)
 		e.start(s, true)
 	}
 	return len(claims) == claimLimit

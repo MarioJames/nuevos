@@ -41,7 +41,7 @@ func TestRunnerStartsOnce(t *testing.T) {
 	srv.Access = members{"ann": {"*:write": server.All}, "eve": {"*:read": server.All}}
 	engine := run.NewEngine(st, run.Options{Rights: srv.Rights, Models: map[string]llm.Model{"m": {Protocol: llm.Chat{}, BaseURL: m.URL, APIKey: "k", Name: "m"}}})
 	offers := &module.Offers{}
-	handler := api.New(st, engine, srv, offers, key)
+	handler := api.New(st, engine, srv, offers)
 	runner, _ := module.Find[module.Runner](offers)
 	defer engine.Close(ctx)
 	ann, body := server.Identity{Tenant: "tenant-a", Subject: "ann"}, []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`)

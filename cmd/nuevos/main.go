@@ -10,8 +10,8 @@
 //	nuevos secret unset <section> <name>
 //
 // The environment holds only what is needed before the database is reached or
-// what differs between processes: DATABASE_URL, NUEVOS_SECRET_KEYS,
-// NUEVOS_LISTEN, NUEVOS_WEB and NUEVOS_INTERNAL_URL. Everything else is in the
+// what belongs to the process: DATABASE_URL, NUEVOS_SECRET_KEYS, NUEVOS_LISTEN
+// and NUEVOS_WEB. Everything else is in the
 // database, and a running process switches to a change within seconds.
 package main
 
@@ -50,8 +50,7 @@ import (
 
 var nameRule = regexp.MustCompile(`^[a-z][a-z0-9]{1,20}$`)
 
-// apiKey is the secret of the section platform that trusted backends and the
-// instances among themselves use.
+// apiKey is the secret of the section platform that trusted backends use.
 const apiKey = "api_key"
 
 func main() {
@@ -159,12 +158,6 @@ func build(ctx context.Context, databaseURL, apiKey string, file []byte, work bo
 	if err != nil {
 		return nil, nil, fmt.Errorf("platform: %w", err)
 	}
-	internal := strings.TrimSuffix(os.Getenv("NUEVOS_INTERNAL_URL"), "/")
-	if internal != "" {
-		if err := config.HTTPURL(internal); err != nil {
-			return nil, nil, fmt.Errorf("NUEVOS_INTERNAL_URL: %w", err)
-		}
-	}
 	h, err := host.New(ctx, databaseURL, server.Backend(apiKey))
 	if err != nil {
 		return nil, nil, err
@@ -176,7 +169,7 @@ func build(ctx context.Context, databaseURL, apiKey string, file []byte, work bo
 			return nil, nil, err
 		}
 	}
-	runs, stop, err := engine.Open(ctx, h.DB, h.Server, sections[engine.Name], h.Secrets(engine.Name), h.Tools, h.Offers, h.Queue.Publish, engine.Peers{URL: internal, Key: apiKey})
+	runs, stop, err := engine.Open(ctx, h.DB, h.Server, sections[engine.Name], h.Secrets(engine.Name), h.Tools, h.Offers, h.Queue.Publish)
 	if err != nil {
 		h.Close()
 		return nil, nil, fmt.Errorf("%s: %w", engine.Name, err)

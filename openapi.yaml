@@ -337,9 +337,8 @@ paths:
         `cancelled`. The cursor is taken from the `Last-Event-ID` header when
         present, otherwise from the `after` query parameter.
 
-        Live `delta` text is forwarded only while the instance running the run
-        can reach the instance serving this request (`NUEVOS_INTERNAL_URL`);
-        without it the stream still delivers every stored event in order.
+        Live `delta` text reaches the stream on whichever instance serves it.
+        It is not stored: after a reconnect only stored events are replayed.
 
         Reconnect rule: if the stream closes early, reconnect to the same URL
         with the last received event `id` in `Last-Event-ID` (or with

@@ -187,7 +187,9 @@ func TestStreamSurvivesLosingTheRun(t *testing.T) {
 	for _, e := range parseSSE(<-stream) {
 		got = append(got, e.event+e.id)
 	}
-	if s := strings.Join(got, " "); s != "run delta retry delta assistant3 status4" {
+	// The second retry comes from taking the run over: it reaches clients of
+	// every instance, also when the one that lost the run could not send one.
+	if s := strings.Join(got, " "); s != "run delta retry retry delta assistant3 status4" {
 		t.Fatalf("events: %s", s)
 	}
 }

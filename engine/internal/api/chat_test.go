@@ -295,7 +295,7 @@ func TestStatusFacts(t *testing.T) {
 	engine := run.NewEngine(st, run.Options{Rights: srv.Rights, Default: "m", Models: map[string]llm.Model{"m": {Protocol: llm.Chat{}, BaseURL: m.URL, Name: "m"}}})
 	defer engine.Close(ctx)
 	offers := &module.Offers{}
-	web := serve(t, api.New(st, engine, srv, offers, key))
+	web := serve(t, api.New(st, engine, srv, offers))
 	c := client{t, web, "tenant-a", engine, st}
 	id := c.create(`{"messages":[{"role":"user","content":"hi"}],` + tools + `}`)
 	c.waitFor(id, run.Waiting)

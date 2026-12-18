@@ -111,11 +111,10 @@ environment: `docker run --rm -i -e DATABASE_URL -e NUEVOS_SECRET_KEYS <image> s
 | `NUEVOS_SECRET_KEYS` | empty | Keys that encrypt stored secrets: `name:<base64 of 32 bytes>,...`. The first key encrypts, the others also decrypt. Rotation: add the new key behind the old one and release; move it to the front and release; remove the old one and release. Generate one with `openssl rand -base64 32`. Required once a secret is stored, which every working setup has. Keep it apart from the database and its backups. |
 | `NUEVOS_LISTEN` | `127.0.0.1:3011` | Listen address. |
 | `NUEVOS_WEB` | empty | Directory with the built web interface; empty serves only the API. |
-| `NUEVOS_INTERNAL_URL` | empty | Address under which other instances reach this one, such as `http://10.0.0.5:3011`. Each instance has its own. With it a client receives streamed text from whichever instance it is connected to; without it it gets only finished steps. |
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| secret `platform` / `api_key` | required | Bearer key for trusted backends calling `/v1`; the instances use it among themselves too. |
+| secret `platform` / `api_key` | required | Bearer key for trusted backends calling `/v1`. |
 | `platform.allow_networks` | none | Networks such as `["10.1.0.0/16", "192.168.7.5/32"]` that agents may read web pages from and people may import plugins from, on every port. Without it only public addresses. |
 | `runs.default_model` | first by name | Model of a run that names none. |
 | `runs.models.<name>.protocol` | `openai-chat` | `openai-chat`, `openai-responses` or `anthropic`. |
@@ -213,9 +212,12 @@ A model call cut off is made again. A server tool call cut off is repeated only
 if the tool is marked repeatable, or its server marks it read-only or
 idempotent; for other tools the model is told the outcome is unknown.
 
-Set `NUEVOS_INTERNAL_URL` to the address other instances use to reach this one
-to forward live `delta` text to clients on any instance. Without it such a
-client still receives every stored event in order, but no live text.
+Streamed `delta` text reaches a client on any instance: the instance that works
+on a run sends it through PostgreSQL (`NOTIFY` on the channel `nuevos_runs`,
+about ten notes a second per streaming run), and every instance listens. The
+instances never connect to each other. Each instance keeps one connection
+that listens, here and for changes of the settings; it must reach PostgreSQL
+directly, not through a pooler in transaction mode such as PgBouncer.
 
 ## Web interface
 

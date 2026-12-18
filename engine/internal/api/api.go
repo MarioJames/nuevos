@@ -38,15 +38,14 @@ type service struct {
 	offers *module.Offers
 	who    func(*http.Request) (*server.Rights, error)
 	rights func(context.Context, server.Identity) (*server.Rights, error)
-	key    string // opens the API of the other instances
 	// work bounds how many request bodies are decoded and stored at once. Each
 	// one briefly needs several times its size, so a burst would pile up.
 	work chan struct{}
 }
 
 // New also offers the module.Runner and the module.Files of this engine.
-func New(st *store.Store, engine *run.Engine, srv *server.Server, offers *module.Offers, key string) http.Handler {
-	s := &service{st, engine, offers, srv.Who, srv.Rights, key, make(chan struct{}, 2*runtime.GOMAXPROCS(0))}
+func New(st *store.Store, engine *run.Engine, srv *server.Server, offers *module.Offers) http.Handler {
+	s := &service{st, engine, offers, srv.Who, srv.Rights, make(chan struct{}, 2*runtime.GOMAXPROCS(0))}
 	offers.Add(s)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
@@ -254,7 +253,7 @@ func (s *service) createRun(w http.ResponseWriter, r *http.Request, who *server.
 	out := newEventWriter(w, http.StatusCreated)
 	b, _ := json.Marshal(started)
 	if out.write(store.Event{Type: "run", Data: b}) == nil {
-		s.follow(r.Context(), out, sub, who.Tenant, started.ID, started.LastSeq, false)
+		s.follow(r.Context(), out, sub, started.ID, started.LastSeq)
 	}
 }
 
@@ -508,7 +507,7 @@ func (s *service) getEvents(w http.ResponseWriter, r *http.Request, who *server.
 		return
 	}
 	events = nil
-	s.follow(r.Context(), out, sub, who.Tenant, id, after, r.Header.Get(relayHeader) != "")
+	s.follow(r.Context(), out, sub, id, after)
 }
 
 // readBody reads outside the work limit: a slow client must not hold a slot.

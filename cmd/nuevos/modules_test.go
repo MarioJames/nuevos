@@ -173,7 +173,7 @@ func openEveryModule(t *testing.T, url string, sections map[string]json.RawMessa
 	for _, m := range modules {
 		must(t, h.Open(ctx, m, sections[m.Name]))
 	}
-	runs, stop, err := engine.Open(ctx, h.DB, h.Server, sections[engine.Name], h.Secrets(engine.Name), h.Tools, h.Offers, h.Queue.Publish, engine.Peers{})
+	runs, stop, err := engine.Open(ctx, h.DB, h.Server, sections[engine.Name], h.Secrets(engine.Name), h.Tools, h.Offers, h.Queue.Publish)
 	must(t, err)
 	h.Server.Mux().Handle("/v1/runs", runs)
 	h.Server.Mux().Handle("/v1/runs/", runs)

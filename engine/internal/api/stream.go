@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/MarioJames/nuevos/engine/internal/relay"
 	"github.com/MarioJames/nuevos/engine/internal/run"
 	"github.com/MarioJames/nuevos/engine/internal/store"
 )
@@ -62,8 +63,8 @@ func (o *eventWriter) write(e store.Event) error { o.add(e); return o.flush() }
 
 // follow forwards events until the run settles or the client leaves. The
 // subscription only covers this instance. While the run works on another one,
-// its events come from there, or from the log if that one cannot be reached.
-func (s *service) follow(ctx context.Context, out *eventWriter, sub *run.Subscription, tenant, id string, after int64, relayed bool) {
+// its live events come from the relay and its stored events from the log.
+func (s *service) follow(ctx context.Context, out *eventWriter, sub *run.Subscription, id string, after int64) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	beat, poll := time.NewTicker(heartbeat), time.NewTicker(pollEvery)
@@ -104,13 +105,36 @@ func (s *service) follow(ctx context.Context, out *eventWriter, sub *run.Subscri
 		}
 		return ok, nil
 	}
-	var far <-chan store.Event
-	look := func() {
-		if !relayed && far == nil && !s.engine.Working(id) {
-			far = s.relay(ctx, tenant, id, after)
+	var feed *relay.Feed
+	var notes <-chan relay.Note
+	dropFeed := func() {
+		if feed != nil {
+			feed.Close()
+			feed, notes = nil, nil
 		}
 	}
-	look()
+	defer dropFeed()
+	subscribe := func() bool {
+		if feed != nil {
+			return true
+		}
+		if s.engine.Working(id) {
+			return false
+		}
+		f := s.engine.Feed(id)
+		if s.engine.Working(id) {
+			f.Close()
+			return false
+		}
+		feed, notes = f, f.C
+		return true
+	}
+	// Subscribe before the first catchUp, so that nothing between the two is lost.
+	if subscribe() {
+		if err := catchUp(); err != nil {
+			return
+		}
+	}
 	for !done {
 		var err error
 		var open bool
@@ -120,15 +144,23 @@ func (s *service) follow(ctx context.Context, out *eventWriter, sub *run.Subscri
 		case <-beat.C:
 			out.buf.WriteString(": ping\n\n")
 		case <-poll.C:
-			if far == nil && !s.engine.Working(id) {
-				if err = catchUp(); relayed {
-					done = true // whoever asked looks for the instance that has it now
-				}
-				look()
+			if s.engine.Working(id) {
+				dropFeed()
+			} else {
+				subscribe()
+				err = catchUp()
 			}
-		case e, ok := <-far:
-			if open, err = take(far, e, ok); !open {
-				far = nil
+		case n, ok := <-notes:
+			switch {
+			case !ok:
+				dropFeed()
+				err = catchUp()
+			case s.engine.Working(id):
+				dropFeed()
+			case n.Live != nil:
+				add(*n.Live)
+			case n.Stored > after:
+				err = catchUp()
 			}
 		case e, ok := <-sub.C:
 			if open, err = take(sub.C, e, ok); !open {

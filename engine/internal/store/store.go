@@ -78,6 +78,8 @@ func Open(ctx context.Context, url string) (*Store, error) {
 
 func (s *Store) Close() { s.pool.Close() }
 
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
 // Create stores a new run that already belongs to owner. It shares the files of
@@ -268,15 +270,6 @@ func (s *Store) ClaimExpired(ctx context.Context, owner string, limit int) ([]Cl
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Claim])
-}
-
-// Owner returns who works on a run at the moment, or nothing.
-func (s *Store) Owner(ctx context.Context, id string) (owner string, err error) {
-	err = s.pool.QueryRow(ctx, `SELECT lease_owner FROM runs.runs WHERE id = $1 AND status = 'running' AND lease_until > now()`, id).Scan(&owner)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = nil
-	}
-	return owner, err
 }
 
 // Release lets any instance take over everything owner still holds.

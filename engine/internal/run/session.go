@@ -122,25 +122,28 @@ func (e entry) tokens() int64 {
 // session is the in-memory state of a run, always equal to the fold of its events.
 // While the status is Running only the loop goroutine changes it.
 type session struct {
-	mu      sync.Mutex
-	id      string
-	tenant  string
-	cfg     Config
-	proto   llm.Protocol
-	images  bool // the model understands pictures
-	tools   []byte
-	status  Status
-	seq     int64
-	turns   int // model calls since the last user message
-	history []entry
-	base    int64             // estimated tokens of the system prompt and tools
-	tokens  int64             // estimated size of the next prompt
-	pending []llm.ToolCall    // calls without a result, in call order
-	allowed map[string]bool   // pending calls that the caller approved
-	later   map[string]bool   // pending calls whose server tool answers through Input
-	queued  int               // messages that waited in the inbox at the last step
-	files   map[string][]byte // contents for the events that are being applied
-	evict   *time.Timer
+	mu        sync.Mutex
+	id        string
+	tenant    string
+	cfg       Config
+	proto     llm.Protocol
+	images    bool // the model understands pictures
+	tools     []byte
+	status    Status
+	seq       int64
+	turns     int // model calls since the last user message
+	history   []entry
+	base      int64             // estimated tokens of the system prompt and tools
+	tokens    int64             // estimated size of the next prompt
+	pending   []llm.ToolCall    // calls without a result, in call order
+	allowed   map[string]bool   // pending calls that the caller approved
+	later     map[string]bool   // pending calls whose server tool answers through Input
+	queued    int               // messages that waited in the inbox at the last step
+	files     map[string][]byte // contents for the events that are being applied
+	evict     *time.Timer
+	relayMu   sync.Mutex // serializes the relay publishes of this run
+	relayText string     // delta text that has not gone to the relay yet
+	relayLast time.Time  // when delta text was last sent to the relay
 }
 
 func newSession(id, tenant string, cfg Config, model llm.Model) *session {

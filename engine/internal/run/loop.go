@@ -2,7 +2,6 @@ package run
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -56,7 +55,7 @@ func (e *Engine) loop(ctx context.Context, w *worker, s *session, resumed bool) 
 	slog.Warn("run left this instance", "run", s.id, "error", err, "cause", cause)
 	e.forget(s)
 	// Streams opened here go on from the stored events. Text of the lost step is void.
-	e.publishLive(s.id, retryEvent, map[string]int{"attempt": 1})
+	e.publishRetry(s, 1)
 }
 
 // failure ends a run with a specific code.
@@ -112,10 +111,9 @@ func (e *Engine) turn(ctx context.Context, s *session) (Status, error) {
 	reply, err := e.call(ctx, s, llm.Request{
 		System: s.cfg.System, Messages: s.messages(len(s.history)), Tools: s.tools, NoTools: last,
 	}, func(text string) {
-		if e.hub.watched(s.id) {
-			e.publishLive(s.id, deltaEvent, map[string]string{"text": text})
-		}
+		e.publishDelta(s, text)
 	})
+	e.flushRelayDelta(s)
 	if err != nil {
 		return "", err
 	}
@@ -197,7 +195,7 @@ func (e *Engine) call(ctx context.Context, s *session, r llm.Request, onText fun
 			return reply, err
 		}
 		slog.Warn("model call failed, trying again", "run", s.id, "attempt", attempt+1, "delay", delay, "error", err)
-		e.publishLive(s.id, retryEvent, map[string]int{"attempt": attempt + 1})
+		e.publishRetry(s, attempt+1)
 		select {
 		case <-ctx.Done():
 			return llm.Reply{}, ctx.Err()
@@ -223,9 +221,4 @@ func retryDelay(err error, attempt int) (time.Duration, bool) {
 		return max(delay, wait), wait <= maxRetryAfter
 	}
 	return delay, true
-}
-
-func (e *Engine) publishLive(id, typ string, v any) {
-	b, _ := json.Marshal(v)
-	e.hub.publish(id, store.Event{Type: typ, Data: b})
 }

@@ -51,12 +51,6 @@ func (h *hub) remove(s *Subscription) {
 	}
 }
 
-func (h *hub) watched(id string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.subs[id]) > 0
-}
-
 func (h *hub) publish(id string, events ...store.Event) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
