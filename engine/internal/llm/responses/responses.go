@@ -95,6 +95,8 @@ func (Responses) Encode(m llm.Message) llm.Encoded {
 	}
 }
 
+func (Responses) ReplayBoundToHistory() bool { return false }
+
 func (Responses) EncodeTools(tools []llm.Tool) []byte {
 	if len(tools) == 0 {
 		return nil

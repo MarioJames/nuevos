@@ -30,6 +30,9 @@ type Model struct {
 	Name     string
 	// ContextWindow is the model's input limit in tokens. 0 disables compaction.
 	ContextWindow int64
+	// CompactAt is the estimated prompt size in tokens above which the history
+	// is summarised. 0 means 80% of ContextWindow.
+	CompactAt int64
 	// MaxOutputTokens is sent to protocols that require it.
 	MaxOutputTokens int64
 	// Images says that the model understands pictures.
@@ -119,6 +122,11 @@ type Protocol interface {
 	Encode(m Message) Encoded
 	EncodeTools(tools []Tool) []byte
 	Build(m Model, r Request) HTTPRequest
+	// ReplayBoundToHistory reports whether Replay is bound to the whole
+	// conversation before the message. When older messages are replaced by a
+	// summary, such Replay no longer verifies and must be dropped, so the
+	// message is encoded again from its text and tool calls.
+	ReplayBoundToHistory() bool
 	// Parse reads the whole stream. It calls onText for visible answer text only
 	// and must return an error when the stream ends before the answer is complete.
 	Parse(events *Events, onText func(string)) (Reply, error)

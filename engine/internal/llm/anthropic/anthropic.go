@@ -101,6 +101,9 @@ func (Messages) Encode(m llm.Message) llm.Encoded {
 	}
 }
 
+// Anthropic binds every thinking block to the whole conversation before it.
+func (Messages) ReplayBoundToHistory() bool { return true }
+
 func (Messages) EncodeTools(tools []llm.Tool) []byte {
 	if len(tools) == 0 {
 		return nil

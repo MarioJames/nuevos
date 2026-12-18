@@ -96,6 +96,40 @@ func TestEffortAndThinking(t *testing.T) {
 	}
 }
 
+func TestCompactAt(t *testing.T) {
+	tests := []struct {
+		name    string
+		model   string
+		wantErr string
+		want    int64
+	}{
+		{"unset", `{"base_url":"http://x","api_key_secret":"k","context_window":1000}`, "", 0},
+		{"below the window", `{"base_url":"http://x","api_key_secret":"k","context_window":1000,"compact_at":900}`, "", 900},
+		{"negative", `{"base_url":"http://x","api_key_secret":"k","context_window":1000,"compact_at":-1}`, "compact_at", 0},
+		{"without a window", `{"base_url":"http://x","api_key_secret":"k","compact_at":900}`, "compact_at", 0},
+		{"equal to the window", `{"base_url":"http://x","api_key_secret":"k","context_window":1000,"compact_at":1000}`, "compact_at", 0},
+		{"above the window", `{"base_url":"http://x","api_key_secret":"k","context_window":1000,"compact_at":1001}`, "compact_at", 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			section := json.RawMessage(`{"models":{"a":` + tc.model + `}}`)
+			c, err := Load(context.Background(), section, secrets{"k": "v"})
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want mention of %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := c.Models["a"].CompactAt; got != tc.want {
+				t.Errorf("CompactAt = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 type secrets map[string]string
 
 func (s secrets) Get(_ context.Context, _, name string) (server.Secret, error) {

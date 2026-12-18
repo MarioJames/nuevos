@@ -38,6 +38,7 @@ func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) 
 			APIKeySecret    string `json:"api_key_secret"`
 			Model           string `json:"model"`
 			ContextWindow   int64  `json:"context_window"`
+			CompactAt       int64  `json:"compact_at"`
 			MaxOutputTokens int64  `json:"max_output_tokens"`
 			Images          bool   `json:"images"`
 			Effort          string `json:"effort"`
@@ -66,6 +67,13 @@ func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) 
 		if m.ContextWindow < 0 || m.MaxOutputTokens < 0 {
 			check(where, errors.New("context_window and max_output_tokens must not be negative"))
 		}
+		if m.CompactAt < 0 {
+			check(where, errors.New("compact_at must not be negative"))
+		} else if m.CompactAt > 0 && m.ContextWindow == 0 {
+			check(where, errors.New("compact_at needs a context_window"))
+		} else if m.CompactAt >= m.ContextWindow && m.CompactAt > 0 {
+			check(where, errors.New("compact_at must be smaller than context_window"))
+		}
 		switch m.Effort {
 		case "", "minimal", "low", "medium", "high", "xhigh", "max":
 		default:
@@ -87,7 +95,7 @@ func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) 
 		}
 		out.Models[name] = llm.Model{
 			Protocol: protocol, BaseURL: m.BaseURL, APIKey: key, Name: m.Model,
-			ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxOutputTokens, Images: m.Images,
+			ContextWindow: m.ContextWindow, CompactAt: m.CompactAt, MaxOutputTokens: m.MaxOutputTokens, Images: m.Images,
 			Effort: m.Effort, Thinking: m.Thinking,
 		}
 	}

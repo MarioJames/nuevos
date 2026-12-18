@@ -336,3 +336,44 @@ func TestHistoryIsCompactedBeforeItOverflows(t *testing.T) {
 		t.Fatalf("log: %s", b)
 	}
 }
+
+// The same history of about 1,100 estimated tokens is compacted for a model
+// with compact_at 500 in a window of 100000, and sent whole for one with
+// compact_at 5000.
+func TestHistoryCompactsAtCompactAt(t *testing.T) {
+	history := func() string {
+		var msgs []string
+		for i := range 10 {
+			msgs = append(msgs, fmt.Sprintf(`{"role":%q,"content":"msg%d %s"}`, []string{"assistant", "user"}[i%2], i, strings.Repeat("x", 300)))
+		}
+		return strings.Join(msgs, ",")
+	}
+
+	t.Run("starts at compact_at", func(t *testing.T) {
+		m := newFakeModel(t, textReply("THE SUMMARY"), textReply("done"))
+		c := newServer(t, m.URL)
+		id := c.create(`{"model":"early","messages":[` + history() + `]}`)
+		c.waitFor(id, run.Completed)
+		ask, rest := fmt.Sprint(m.request(0)["messages"]), fmt.Sprint(m.request(1)["messages"])
+		if !strings.Contains(ask, "msg0") || strings.Contains(ask, "msg9") {
+			t.Fatalf("summary request: %s", ask)
+		}
+		if strings.Contains(rest, "msg0") || !strings.Contains(rest, "THE SUMMARY") || !strings.Contains(rest, "msg9") {
+			t.Fatalf("request after compaction: %s", rest)
+		}
+	})
+
+	t.Run("not before compact_at", func(t *testing.T) {
+		m := newFakeModel(t, textReply("done"))
+		c := newServer(t, m.URL)
+		id := c.create(`{"model":"roomy","messages":[` + history() + `]}`)
+		c.waitFor(id, run.Completed)
+		first := fmt.Sprint(m.request(0)["messages"])
+		if !strings.Contains(first, "msg0") || !strings.Contains(first, "msg9") {
+			t.Fatalf("first request: %s", first)
+		}
+		if _, b := c.do("GET", "/v1/runs/"+id+"/events", ""); strings.Contains(string(b), "event: compact") {
+			t.Fatalf("log holds a compaction: %s", b)
+		}
+	})
+}

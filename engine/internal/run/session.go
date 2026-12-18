@@ -109,8 +109,9 @@ type compactData struct {
 type entry struct {
 	role   string
 	enc    llm.Encoded
-	images int // pictures in enc
-	pixels int // bytes that they take there
+	images int         // pictures in enc
+	pixels int         // bytes that they take there
+	msg    llm.Message // an assistant message with replay bound to the history, to encode it again after a compaction
 }
 
 // tokens is a deliberately high estimate: three bytes per token. Providers count
@@ -212,8 +213,23 @@ func (s *session) fold(e store.Event) error {
 		if d.Messages > len(s.history) {
 			return fmt.Errorf("compacts %d of %d messages", d.Messages, len(s.history))
 		}
+		kept := s.history[d.Messages:]
+		if s.proto.ReplayBoundToHistory() {
+			// The thinking of a kept turn is bound to the history that the
+			// summary replaces, so it no longer verifies. Encode the kept
+			// assistant turns again from their text and tool calls.
+			for i := range kept {
+				if len(kept[i].msg.Replay) == 0 {
+					continue
+				}
+				m := kept[i].msg
+				m.Replay = nil
+				kept[i].msg = llm.Message{}
+				kept[i].enc = s.proto.Encode(m)
+			}
+		}
 		head := entry{role: userEvent, enc: s.proto.Encode(llm.Message{Role: userEvent, Content: summaryIntro + d.Summary + s.openList()})}
-		s.history = append([]entry{head}, s.history[d.Messages:]...)
+		s.history = append([]entry{head}, kept...)
 		s.tokens = s.base
 		for _, h := range s.history {
 			s.tokens += h.tokens()
@@ -234,6 +250,9 @@ func (s *session) fold(e store.Event) error {
 		}
 		d.Role = e.Type
 		h := entry{role: e.Type, enc: s.proto.Encode(d.Message)}
+		if len(d.Replay) > 0 && s.proto.ReplayBoundToHistory() {
+			h.msg = d.Message
+		}
 		s.history = append(s.history, h)
 		s.tokens += h.tokens()
 		switch e.Type {

@@ -22,9 +22,14 @@ const (
 // compact shrinks the history before it outgrows the model's context window.
 // It replaces the oldest messages with a summary and keeps the recent ones.
 func (e *Engine) compact(ctx context.Context, s *session) error {
-	window := e.Models[s.cfg.Model].ContextWindow
-	for window > 0 && s.tokens > window*8/10 {
-		n := s.compactable(window)
+	model := e.Models[s.cfg.Model]
+	window := model.ContextWindow
+	limit := model.CompactAt
+	if limit == 0 {
+		limit = window * 8 / 10
+	}
+	for window > 0 && s.tokens > limit {
+		n := s.compactable(window, limit)
 		if n == 0 {
 			// Nothing can be removed. The provider counts exactly and decides.
 			slog.Warn("history is near the context window but cannot be shortened", "run", s.id, "tokens", s.tokens)
@@ -55,21 +60,21 @@ func (e *Engine) compact(ctx context.Context, s *session) error {
 }
 
 // compactable returns how many leading messages to summarize: as many as fit
-// into one request, leaving about a fifth of the window as recent messages. A
+// into one request, leaving about a quarter of the limit as recent messages. A
 // cut never separates a tool call from its results, and the last exchange stays.
-func (s *session) compactable(window int64) int {
+func (s *session) compactable(window, limit int64) int {
 	var total int64
 	for _, h := range s.history {
 		total += h.tokens()
 	}
 	cut, head := 0, int64(0)
 	for i, h := range s.history {
-		if i > 0 && h.role != toolEvent && (i > 1 || s.history[0].role != userEvent || head > window/10) {
+		if i > 0 && h.role != toolEvent && (i > 1 || s.history[0].role != userEvent || head > limit/8) {
 			if head+s.base > window*7/10 {
 				break
 			}
 			cut = i
-			if total-head <= window/5 {
+			if total-head <= limit/4 {
 				break
 			}
 		}

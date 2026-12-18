@@ -59,6 +59,8 @@ func (Chat) Encode(m Message) Encoded {
 	return Encoded{Body: MustJSON(w)}
 }
 
+func (Chat) ReplayBoundToHistory() bool { return false }
+
 func (Chat) EncodeTools(tools []Tool) []byte {
 	if len(tools) == 0 {
 		return nil

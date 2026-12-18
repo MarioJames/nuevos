@@ -125,7 +125,8 @@ environment: `docker run --rm -i -e DATABASE_URL -e NUEVOS_SECRET_KEYS <image> s
 | `runs.models.<name>.base_url`, `api_key_secret` | required | Provider base URL; secret of `runs` holding its API key. |
 | `runs.models.<name>.model` | entry name | Provider model name. |
 | `runs.models.<name>.images` | `false` | The model understands pictures. |
-| `runs.models.<name>.context_window` | | Input limit in tokens. At 80% older messages are replaced by a summary; without it history is never shortened. |
+| `runs.models.<name>.context_window` | | Input limit in tokens. At 80% (or at `compact_at`) older messages are replaced by a summary; without it history is never shortened. |
+| `runs.models.<name>.compact_at` | 80% of `context_window` | Estimated prompt size in tokens above which older messages are replaced by a summary. For a model whose price rises above a prompt size, set this below that size. |
 | `runs.models.<name>.max_output_tokens` | | Output cap per model call (`anthropic`: 8192 when not set). |
 | `web.search.provider` | required | `searxng` (with `base_url`; the instance must allow the format `json`) or `tavily` (with `api_key_secret`). |
 | `sandbox.url`, `key_secret` | required | Address of an [Onlyboxes](https://github.com/coolfan1024/onlyboxes) console, and the secret of `sandbox` with its JIT signing key. Give its workers a network without a way out. |

@@ -142,6 +142,8 @@ func newInstanceWith(t *testing.T, dbURL, modelURL string, opts run.Options, off
 		"m":     {Protocol: llm.Chat{}, BaseURL: modelURL, APIKey: "k", Name: "real-model"},
 		"small": {Protocol: llm.Chat{}, BaseURL: modelURL, APIKey: "k", Name: "small", ContextWindow: 1000},
 		"sees":  {Protocol: llm.Chat{}, BaseURL: modelURL, APIKey: "k", Name: "sees", Images: true},
+		"early": {Protocol: llm.Chat{}, BaseURL: modelURL, APIKey: "k", Name: "early", ContextWindow: 100000, CompactAt: 500},
+		"roomy": {Protocol: llm.Chat{}, BaseURL: modelURL, APIKey: "k", Name: "roomy", ContextWindow: 100000, CompactAt: 5000},
 	}
 	opts.Default = "m"
 	who := server.New("test", server.Backend(key))
@@ -370,7 +372,7 @@ func TestAccess(t *testing.T) {
 		}
 	}
 	if code, b := c.do("GET", "/v1/runs/options", ""); code != http.StatusOK || strings.TrimSpace(string(b)) !=
-		`{"models":[{"name":"m","images":false},{"name":"sees","images":true},{"name":"small","images":false}],"toolsets":["runs"]}` {
+		`{"models":[{"name":"m","images":false},{"name":"early","images":false},{"name":"roomy","images":false},{"name":"sees","images":true},{"name":"small","images":false}],"toolsets":["runs"]}` {
 		t.Errorf("options: %d %s", code, b)
 	}
 	for _, header := range []string{"", "Bearer ", "Bearer wrong"} {
