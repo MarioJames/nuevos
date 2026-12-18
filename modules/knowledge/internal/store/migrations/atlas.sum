@@ -1,3 +1,5 @@
-h1:nbdkYgtkcb1PGkqEkqFs92as0F2l4Fcymjml4d/V2dU=
+h1:78WkcgzzkE+gQd1ox8S3LOT822Eae1X5SNfSy3DOJVs=
 20261217000000_enable_vector.sql h1:scZHPWTXPCOVIGFHgzxn4UCgNhdWT6QW7XJ4LlmVoDw=
 20261217070811_init.sql h1:pKM5pDimAO600QuX1xP0nwR8m5AeI7QtFfJG5BxW2uk=
+20261218105045_add_collections.sql h1:/z53iIqHHWsCOpbjwIg+hwuZFXbm5cdmM/ByzKf47o0=
+20261218105050_backfill_collections.sql h1:Rf4fmuSo6+zmHLAf+/c/QTUWvq22EMZzFQVsRKFNPBg=

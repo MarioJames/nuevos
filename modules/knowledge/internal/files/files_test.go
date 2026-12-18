@@ -118,6 +118,19 @@ type testFile struct {
 
 const testKey = "test-files-key"
 
+// testAccess gives the subject "boss" every right and every other person
+// read for everything and write only for their own things.
+type testAccess struct{}
+
+func (testAccess) Grants(_ context.Context, _, subject string) (server.Grants, error) {
+	if subject == "boss" {
+		return server.Grants{"*:read": server.All, "*:write": server.All}, nil
+	}
+	return server.Grants{"*:read": server.All, "*:write": server.Own}, nil
+}
+
+func (testAccess) Name(_ context.Context, subject string) (string, error) { return subject, nil }
+
 func startService(t *testing.T, emb *fakeEmbed) (string, *Service) {
 	t.Helper()
 	ctx := context.Background()
@@ -127,16 +140,17 @@ func startService(t *testing.T, emb *fakeEmbed) (string, *Service) {
 		if r.Header.Get("Authorization") != "Bearer "+testKey {
 			return nil, nil
 		}
-		return &server.Identity{Tenant: r.Header.Get("X-Tenant-ID")}, nil
+		return &server.Identity{Tenant: r.Header.Get("X-Tenant-ID"), Subject: r.Header.Get("X-Subject-ID")}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(h.Close)
 	h.Queue.Retry = func(int) time.Duration { return 0 }
+	h.Offers.Add(testAccess{})
 	var svc *Service
 	if err := h.Open(ctx, module.Definition{Name: "knowledge", Open: func(ctx context.Context, d module.Deps) (module.Parts, error) {
-		svc = &Service{DB: d.DB, Embed: &embed.Client{BaseURL: embSrv.URL, APIKey: "test-embedding-key", Model: "test-model"}, Enqueue: d.Enqueue}
+		svc = &Service{DB: d.DB, Embed: &embed.Client{BaseURL: embSrv.URL, APIKey: "test-embedding-key", Model: "test-model"}, Enqueue: d.Enqueue, Signal: d.Signal}
 		svc.Routes(d.API)
 		return module.Parts{Work: map[string]module.Work{"embed": {Run: svc.Process, GaveUp: svc.GaveUp, Attempts: 2}}}, d.Migrate(ctx, store.Migrations)
 	}}, nil); err != nil {
@@ -154,6 +168,32 @@ func startService(t *testing.T, emb *fakeEmbed) (string, *Service) {
 func doReq(t *testing.T, method, rawURL, tenant, contentType string, body []byte) (int, []byte) {
 	t.Helper()
 	return doReqKey(t, method, rawURL, tenant, testKey, contentType, body)
+}
+
+func doReqAs(t *testing.T, method, rawURL, tenant, subject, contentType string, body []byte) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequest(method, rawURL, strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testKey)
+	if tenant != "" {
+		req.Header.Set("X-Tenant-ID", tenant)
+	}
+	if subject != "" {
+		req.Header.Set("X-Subject-ID", subject)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, rawURL, err)
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(res.Body)
+	return res.StatusCode, raw
 }
 
 func doReqKey(t *testing.T, method, rawURL, tenant, key, contentType string, body []byte) (int, []byte) {
@@ -186,6 +226,10 @@ func putURL(base, id, collection, title string) string {
 
 func putFile(t *testing.T, base, tenant, id, contentType string, body []byte) (int, testFile, []byte) {
 	t.Helper()
+	if code, raw := doReq(t, http.MethodPut, base+"/v1/knowledge/collections/docs", tenant, "application/json",
+		[]byte(`{"name":"Docs","description":""}`)); code != 200 {
+		t.Fatalf("create collection docs: got %d: %s", code, raw)
+	}
 	code, raw := doReq(t, http.MethodPut, putURL(base, id, "docs", "Title "+id), tenant, contentType, body)
 	var f testFile
 	_ = json.Unmarshal(raw, &f)

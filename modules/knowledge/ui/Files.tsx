@@ -1,53 +1,100 @@
-import { Action, api, call, ListPage, UploadAction, text, useT } from '@nuevos/ui';
+import { Flexbox, Text } from '@lobehub/ui';
+import { Action, api, call, ListPage, UploadAction, text, useCan, useSignal, useT } from '@nuevos/ui';
 import { Trash2 } from 'lucide-react';
+import { Link, useNavigate, useParams } from 'react-router';
+import useSWR from 'swr';
 
-const upload = (file: File) =>
-  call(
-    api.PUT('/v1/knowledge/files/{id}', {
-      body: file as unknown as string,
-      bodySerializer: (b) => b,
-      headers: { 'Content-Type': file.name.endsWith('.md') ? 'text/markdown' : 'text/plain' },
-      params: { path: { id: crypto.randomUUID() }, query: { collection: 'default', title: file.name } },
-    }),
-  );
+import { CollectionDialog, type Collection } from './Collections';
 
 export default function Files() {
   const t = useT('knowledge');
+  const navigate = useNavigate();
+  const { collection: rawCollection } = useParams();
+  const collection = rawCollection ?? '';
+  const list = useSWR('/v1/knowledge/collections', () => call(api.GET('/v1/knowledge/collections')), {
+    shouldRetryOnError: false,
+  });
+  useSignal('knowledge', () => void list.mutate());
+  const current: Collection | undefined = list.data?.find((c) => c.id === collection);
+  const canWriteCollection = useCan('knowledge:write', current?.created_by);
+  const canChangeCollection = Boolean(current) && canWriteCollection;
+
+  const upload = (file: File) =>
+    call(
+      api.PUT('/v1/knowledge/files/{id}', {
+        body: file as unknown as string,
+        bodySerializer: (b) => b,
+        headers: { 'Content-Type': file.name.endsWith('.md') ? 'text/markdown' : 'text/plain' },
+        params: { path: { id: crypto.randomUUID() }, query: { collection, title: file.name } },
+      }),
+    );
+
+  const reloadCollections = () => void list.mutate();
+
   return (
-    <ListPage
-      actions={(reload) => <UploadAction accept=".txt,.md" do={upload} label={t('upload')} needs="knowledge:write" onDone={reload} success={t('uploaded')} />}
-      columns={[
-        { dataIndex: 'title', ellipsis: true, title: t('name') },
-        {
-          dataIndex: 'status',
-          title: t('status'),
-          valueEnum: {
-            failed: { status: 'Error', text: t('failed') },
-            processing: { status: 'Processing', text: t('processing') },
-            ready: { status: 'Success', text: t('ready') },
+    <Flexbox gap={12}>
+      <Link to="/knowledge">
+        <Text type="secondary">{t('collections.back')}</Text>
+      </Link>
+      <ListPage
+        actions={(reload) => (
+          <Flexbox align="center" gap={8} horizontal>
+            {current && canChangeCollection && (
+              <>
+                <CollectionDialog collection={current} onDone={reloadCollections} />
+                <Action
+                  confirm={{ content: t('collections.delete.content'), title: t('collections.delete.title', { name: current.name }) }}
+                  creator={current.created_by}
+                  danger
+                  do={async () => {
+                    await call(api.DELETE('/v1/knowledge/collections/{id}', { params: { path: { id: current.id } } }));
+                    reloadCollections();
+                    navigate('/knowledge');
+                  }}
+                  label={text('system', 'delete')}
+                  needs="knowledge:write"
+                  success={t('deleted')}
+                />
+              </>
+            )}
+            {current && canChangeCollection && (
+              <UploadAction accept=".txt,.md" do={upload} label={t('upload')} needs="knowledge:write" onDone={reload} success={t('uploaded')} />
+            )}
+          </Flexbox>
+        )}
+        columns={[
+          { dataIndex: 'title', ellipsis: true, title: t('name') },
+          {
+            dataIndex: 'status',
+            title: t('status'),
+            valueEnum: {
+              failed: { status: 'Error', text: t('failed') },
+              processing: { status: 'Processing', text: t('processing') },
+              ready: { status: 'Success', text: t('ready') },
+            },
+            width: 140,
           },
-          width: 140,
-        },
-        { dataIndex: 'updated_at', title: t('updated'), valueType: 'dateTime', width: 200 },
-      ]}
-      description={t('description')}
-      load={(q) => call(api.GET('/v1/knowledge/files', { params: { query: q } }))}
-      pending={(f) => f.status === 'processing'}
-      rowActions={(f, reload) => (
-        <Action
-          confirm={{ content: t('delete.content'), title: t('delete.title', { name: f.title }) }}
-          creator={f.created_by}
-          danger
-          do={() => call(api.DELETE('/v1/knowledge/files/{id}', { params: { path: { id: f.id } } })).then(reload)}
-          icon={Trash2}
-          label={text('system', 'delete')}
-          needs="knowledge:write"
-          success={t('deleted')}
-        />
-      )}
-      rowKey="id"
-      searchPlaceholder={t('search')}
-      title={t('title')}
-    />
+          { dataIndex: 'updated_at', title: t('updated'), valueType: 'dateTime', width: 200 },
+        ]}
+        description={current?.description || t('description')}
+        load={(q) => call(api.GET('/v1/knowledge/files', { params: { query: { ...q, collection } } }))}
+        pending={(f) => f.status === 'processing'}
+        rowActions={(f, reload) => (
+          <Action
+            confirm={{ content: t('delete.content'), title: t('delete.title', { name: f.title }) }}
+            creator={f.created_by}
+            danger
+            do={() => call(api.DELETE('/v1/knowledge/files/{id}', { params: { path: { id: f.id } } })).then(reload)}
+            icon={Trash2}
+            label={text('system', 'delete')}
+            needs="knowledge:write"
+            success={t('deleted')}
+          />
+        )}
+        rowKey="id"
+        searchPlaceholder={t('search')}
+        title={current?.name ?? t('title')}
+      />
+    </Flexbox>
   );
 }

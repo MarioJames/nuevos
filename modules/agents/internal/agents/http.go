@@ -23,6 +23,7 @@ type agentBody struct {
 	Model        string   `json:"model"`
 	Toolsets     []string `json:"toolsets"`
 	Plugins      []string `json:"plugins"`
+	Collections  []string `json:"collections" required:"false"`
 	Questions    []string `json:"questions"`
 }
 

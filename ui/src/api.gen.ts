@@ -116,6 +116,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/knowledge/collections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["knowledge-get-collections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/knowledge/collections/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["knowledge-put-collections-id"];
+        post?: never;
+        delete: operations["knowledge-delete-collections-id"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/knowledge/files": {
         parameters: {
             query?: never;
@@ -569,6 +601,7 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         AgentsAgent: {
+            collections: string[] | null;
             color: string;
             /** Format: date-time */
             created_at: string;
@@ -583,6 +616,7 @@ export interface components {
             toolsets: string[];
         };
         AgentsAgentBody: {
+            collections?: string[] | null;
             color: string;
             description: string;
             instructions: string;
@@ -678,6 +712,28 @@ export interface components {
                 [key: string]: string;
             };
             message: string;
+        };
+        FilesCollection: {
+            /** Format: date-time */
+            created_at: string;
+            created_by: string;
+            description: string;
+            /**
+             * Format: int64
+             * @description number of files in the knowledge base
+             */
+            files: number;
+            id: string;
+            name: string;
+            /**
+             * Format: date-time
+             * @description latest file change, or the creation time when there are no files
+             */
+            updated_at: string;
+        };
+        FilesCollectionBody: {
+            description: string;
+            name: string;
         };
         FilesFile: {
             collection: string;
@@ -1411,6 +1467,99 @@ export interface operations {
             };
         };
     };
+    "knowledge-get-collections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FilesCollection"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "knowledge-put-collections-id": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FilesCollectionBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FilesCollection"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "knowledge-delete-collections-id": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "knowledge-get-files": {
         parameters: {
             query?: {
@@ -1418,6 +1567,8 @@ export interface operations {
                 size?: number;
                 /** @description part of the title */
                 search?: string;
+                /** @description only files of this knowledge base */
+                collection?: string;
             };
             header?: never;
             path?: never;

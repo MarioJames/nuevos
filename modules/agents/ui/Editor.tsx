@@ -27,8 +27,10 @@ function Form({ agent }: { agent?: Agent }) {
   const navigate = useNavigate();
   const canWrite = useCan('agents:write');
   const canReadPlugins = useCan('plugins:read');
+  const canReadKnowledge = useCan('knowledge:read');
   const options = useSWR('/v1/runs/options', () => get<Options>('/v1/runs/options'), { shouldRetryOnError: false });
   const pluginList = useSWR(canReadPlugins ? '/v1/plugins/items' : null, () => get<{ items: Plugin[] }>('/v1/plugins/items'), { shouldRetryOnError: false });
+  const knowledgeList = useSWR(canReadKnowledge ? '/v1/knowledge/collections' : null, () => call(api.GET('/v1/knowledge/collections')), { shouldRetryOnError: false });
   const models = options.data?.models ?? [];
   const toolsets = options.data?.toolsets ?? [];
 
@@ -49,6 +51,8 @@ function Form({ agent }: { agent?: Agent }) {
   const [toolsetsOn, setToolsetsOn] = useState<string[] | undefined>(agent && !fixed ? agent.toolsets : undefined);
   const [allPlugins, setAllPlugins] = useState((agent?.plugins ?? null) === null);
   const [plugins, setPlugins] = useState<string[]>(agent?.plugins ?? []);
+  const [allCollections, setAllCollections] = useState((agent?.collections ?? null) === null);
+  const [collections, setCollections] = useState<string[]>(agent?.collections ?? []);
   const [questions, setQuestions] = useState<string[]>(agent?.questions?.length ? [...agent.questions] : readOnly ? [] : ['']);
 
   const onToolsets = toolsetsOn ?? (isNew || fixed ? toolsets : []);
@@ -60,6 +64,14 @@ function Form({ agent }: { agent?: Agent }) {
     ...plugins
       .filter((value, i) => !enabled.some((p) => p.name === value) && plugins.indexOf(value) === i)
       .map((value) => ({ label: titleOf(value), value })),
+  ];
+  const knowledgeBases = knowledgeList.data ?? [];
+  const knowledgeOff = knowledgeList.error instanceof ApiError && knowledgeList.error.status === 404;
+  const collectionOptions = [
+    ...knowledgeBases.map((c) => ({ label: c.name || c.id, value: c.id })),
+    ...collections
+      .filter((value, i) => !knowledgeBases.some((c) => c.id === value) && collections.indexOf(value) === i)
+      .map((value) => ({ label: value, value })),
   ];
   const clear = (field: string) => setErrors((e) => ({ ...e, [field]: undefined }));
   const toggle = (set: (v: string[]) => void, current: string[], value: string, on: boolean) => set(on ? [...current, value] : current.filter((v) => v !== value));
@@ -91,6 +103,7 @@ function Form({ agent }: { agent?: Agent }) {
       await call(
         api.PUT('/v1/agents/items/{id}', {
           body: {
+            collections: allCollections ? null : collections,
             color,
             description: description.trim(),
             instructions,
@@ -265,6 +278,31 @@ function Form({ agent }: { agent?: Agent }) {
               />
             )}
             {canReadPlugins && pluginList.error ? <Text type="danger">{t('plugins.failed')}</Text> : null}
+          </Flexbox>
+        )}
+
+        {onToolsets.includes('knowledge') && canReadKnowledge && !knowledgeOff && (
+          <Flexbox gap={12}>
+            <Text weight={500}>{t('collections')}</Text>
+            <Flexbox align="center" gap={16} horizontal justify="space-between">
+              <Flexbox gap={2} style={{ minWidth: 0 }}>
+                <Text>{t('collections.all')}</Text>
+                <Text type="secondary">{allCollections ? t('collections.all.hint') : t('collections.selected.hint')}</Text>
+              </Flexbox>
+              <Switch aria-label={t('collections.all')} checked={allCollections} disabled={readOnly} onChange={(checked) => setAllCollections(checked)} />
+            </Flexbox>
+            {!allCollections && (
+              <Select
+                disabled={readOnly}
+                label={t('collections.selected')}
+                mode="multiple"
+                onChange={(value) => setCollections(Array.isArray(value) ? value.map(String) : [])}
+                options={collectionOptions}
+                placeholder={t('collections.choose')}
+                value={collections}
+              />
+            )}
+            {knowledgeList.error ? <Text type="danger">{t('collections.failed')}</Text> : null}
           </Flexbox>
         )}
 

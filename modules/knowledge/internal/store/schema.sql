@@ -39,3 +39,13 @@ CREATE TABLE knowledge.files (
 );
 
 CREATE INDEX files_updated_idx ON knowledge.files (tenant, updated_at DESC, id);
+
+CREATE TABLE knowledge.collections (
+  tenant text NOT NULL,
+  id text NOT NULL,
+  name text NOT NULL,
+  description text NOT NULL DEFAULT '',
+  created_by text NOT NULL, -- empty: a backend or nobody
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant, id)
+);

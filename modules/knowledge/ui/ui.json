@@ -1,7 +1,7 @@
 {
   "pages": [
     {
-      "view": "Files",
+      "view": "Collections",
       "needs": "read",
       "menu": {
         "title": "title",
@@ -9,6 +9,11 @@
         "group": "resources",
         "order": 1
       }
+    },
+    {
+      "view": "Files",
+      "path": "/:collection",
+      "needs": "read"
     }
   ],
   "slots": [

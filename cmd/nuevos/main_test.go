@@ -57,6 +57,9 @@ func TestUploadAndAsk(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer key")
 		r.Header.Set("X-Tenant-ID", "t")
 		r.Header.Set("Content-Type", "text/plain")
+		if strings.HasPrefix(body, "{") {
+			r.Header.Set("Content-Type", "application/json")
+		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		return w.Code, w.Body.String()
@@ -69,6 +72,9 @@ func TestUploadAndAsk(t *testing.T) {
 				t.Fatalf("%s: %s", path, b)
 			}
 		}
+	}
+	if code, b := do("PUT", "/v1/knowledge/collections/c", `{"name":"C","description":""}`); code != 200 {
+		t.Fatal(code, b)
 	}
 	if code, b := do("PUT", "/v1/knowledge/files/f1?collection=c&title=Prices", "The price is 42."); code != http.StatusAccepted {
 		t.Fatal(code, b)

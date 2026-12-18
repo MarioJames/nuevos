@@ -44,9 +44,10 @@ func (u *upload) Resolve(huma.Context) []error {
 func (s *Service) Routes(api *server.Group) {
 	server.Handle(api, "GET /files", "read", func(ctx context.Context, me *server.Caller, in *struct {
 		server.Page
-		Search string `query:"search" doc:"part of the title"`
+		Search     string `query:"search" doc:"part of the title"`
+		Collection string `query:"collection" doc:"only files of this knowledge base"`
 	}) (server.List[File], error) {
-		return s.list(ctx, me.Tenant, in.Search, in.Page)
+		return s.list(ctx, me.Tenant, in.Search, in.Collection, in.Page)
 	})
 	server.Handle(api, "GET /files/{id}", "read", func(ctx context.Context, me *server.Caller, in *one) (File, error) {
 		return s.get(ctx, me.Tenant, in.ID)
@@ -57,4 +58,5 @@ func (s *Service) Routes(api *server.Group) {
 	server.Handle(api, "DELETE /files/{id}", "write", func(ctx context.Context, me *server.Caller, in *one) (server.None, error) {
 		return server.None{}, s.remove(ctx, me, in.ID)
 	}, server.Owned)
+	s.collectionRoutes(api)
 }

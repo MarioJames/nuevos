@@ -603,3 +603,115 @@ func TestPluginGrants(t *testing.T) {
 		t.Fatalf("100 plugins stored %d", len(a.Plugins))
 	}
 }
+
+func TestKnowledgeGrants(t *testing.T) {
+	base, svc, runner := startService(t)
+	ctx := context.Background()
+
+	body := validBody("With knowledge bases")
+	body["plugins"] = nil
+	body["collections"] = []string{" kb-one ", "kb-two", "kb-one"}
+	if code, raw := do(t, base, "PUT", "/v1/agents/items/a_knowledge", "ann", bodyOf(t, body)); code != 200 {
+		t.Fatalf("create: %d %s", code, raw)
+	} else if a := decodeAgent(t, raw); len(a.Collections) != 2 || a.Collections[0] != "kb-one" || a.Collections[1] != "kb-two" {
+		t.Fatalf("cleaned collections: %+v", a)
+	}
+	grantOf := func(raw []byte) map[string]json.RawMessage {
+		t.Helper()
+		var q struct {
+			Toolsets map[string]json.RawMessage `json:"toolsets"`
+		}
+		if err := json.Unmarshal(raw, &q); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		return q.Toolsets
+	}
+	if got := grantOf([]byte(runner.checked())); string(got["knowledge"]) != `{"collections":["kb-one","kb-two"]}` {
+		t.Fatalf("check request knowledge grant: %s", runner.checked())
+	}
+	offer, err := svc.Agent(ctx, server.Identity{Tenant: "t", Subject: "ann"}, "a_knowledge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := grantOf(offer); string(got["knowledge"]) != `{"collections":["kb-one","kb-two"]}` {
+		t.Fatalf("offer knowledge grant: %s", offer)
+	}
+
+	// Null means every knowledge base and is kept as null.
+	body["collections"] = nil
+	code, raw := do(t, base, "PUT", "/v1/agents/items/a_knowledge", "ann", bodyOf(t, body))
+	if code != 200 || !strings.Contains(raw, `"collections":null`) {
+		t.Fatalf("null collections: %d %s", code, raw)
+	}
+	if got := grantOf([]byte(runner.checked())); string(got["knowledge"]) != `{}` {
+		t.Fatalf("null check grant: %s", runner.checked())
+	}
+	offer, err = svc.Agent(ctx, server.Identity{Tenant: "t", Subject: "ann"}, "a_knowledge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := grantOf(offer); string(got["knowledge"]) != `{}` {
+		t.Fatalf("null offer grant: %s", offer)
+	}
+
+	// An empty list is no knowledge base at all and stays distinct from null.
+	body["collections"] = []string{}
+	code, raw = do(t, base, "PUT", "/v1/agents/items/a_knowledge", "ann", bodyOf(t, body))
+	if code != 200 || !strings.Contains(raw, `"collections":[]`) {
+		t.Fatalf("empty collections: %d %s", code, raw)
+	}
+	if got := grantOf([]byte(runner.checked())); string(got["knowledge"]) != `{"collections":[]}` {
+		t.Fatalf("empty check grant: %s", runner.checked())
+	}
+	offer, err = svc.Agent(ctx, server.Identity{Tenant: "t", Subject: "ann"}, "a_knowledge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := grantOf(offer); string(got["knowledge"]) != `{"collections":[]}` {
+		t.Fatalf("empty offer grant: %s", offer)
+	}
+
+	// Without the knowledge toolset the collection list does not count.
+	body["toolsets"] = []string{"runs"}
+	body["collections"] = []string{"kb-one"}
+	code, raw = do(t, base, "PUT", "/v1/agents/items/a_knowledge", "ann", bodyOf(t, body))
+	if code != 200 {
+		t.Fatalf("without knowledge toolset: %d %s", code, raw)
+	}
+	if got := grantOf([]byte(runner.checked())); len(got) != 1 {
+		if _, ok := got["knowledge"]; ok {
+			t.Fatalf("check request without knowledge toolset: %s", runner.checked())
+		}
+	}
+	offer, err = svc.Agent(ctx, server.Identity{Tenant: "t", Subject: "ann"}, "a_knowledge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := grantOf(offer); len(got) != 1 {
+		if _, ok := got["knowledge"]; ok {
+			t.Fatalf("offer without knowledge toolset: %s", offer)
+		}
+	}
+
+	// Blank, long and too many ids are refused.
+	for _, c := range []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{"blank id", func(b map[string]any) { b["collections"] = []string{" "} }},
+		{"long id", func(b map[string]any) { b["collections"] = []string{strings.Repeat("x", 201)} }},
+		{"too many ids", func(b map[string]any) {
+			ids := make([]string, 101)
+			for i := range ids {
+				ids[i] = fmt.Sprintf("kb%d", i)
+			}
+			b["collections"] = ids
+		}},
+	} {
+		b := validBody("Bad")
+		c.mutate(b)
+		if code, raw := do(t, base, "PUT", "/v1/agents/items/a_badkb", "ann", bodyOf(t, b)); code != 400 {
+			t.Errorf("%s: %d %s, want 400", c.name, code, raw)
+		}
+	}
+}

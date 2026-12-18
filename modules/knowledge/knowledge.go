@@ -38,7 +38,7 @@ func Open(ctx context.Context, d module.Deps) (module.Parts, error) {
 	if err := d.Migrate(ctx, store.Migrations); err != nil {
 		return module.Parts{}, err
 	}
-	f := &files.Service{DB: d.DB, Embed: client, Enqueue: d.Enqueue}
+	f := &files.Service{DB: d.DB, Embed: client, Enqueue: d.Enqueue, Signal: d.Signal}
 	f.Routes(d.API)
 	return module.Parts{
 		Tools: &tools.Toolset{Index: index.New(d.DB), Embed: client},

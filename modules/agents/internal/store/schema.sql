@@ -14,5 +14,6 @@ CREATE TABLE agents.agents (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   plugins text[],
+  collections text[], -- NULL: every knowledge base; an array: only these
   PRIMARY KEY (tenant, id)
 );

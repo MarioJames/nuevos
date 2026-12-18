@@ -70,6 +70,9 @@ func sql(t *testing.T, url string, statements ...string) {
 
 func TestOwnWorkspace(t *testing.T) {
 	do, _ := people(t, "http://127.0.0.1:1")
+	if code, b := do("ann", "PUT", "/v1/knowledge/collections/c", `{"name":"C","description":""}`); code != 200 {
+		t.Fatal(code, b)
+	}
 	const file = "/v1/knowledge/files/a?collection=c&title=x"
 	for _, c := range []struct {
 		name, who, method, path string
@@ -99,6 +102,9 @@ func TestOnlyOwnFiles(t *testing.T) {
 	do, _ := people(t, "http://127.0.0.1:1")
 	own := []string{"X-Limit", `{"knowledge:read":"all","knowledge:write":"own"}`}
 	const file = "/v1/knowledge/files/%s?collection=c&title=x"
+	if code, b := do("ann", "PUT", "/v1/knowledge/collections/c", `{"name":"C","description":""}`); code != 200 {
+		t.Fatal(code, b)
+	}
 	do("", "PUT", fmt.Sprintf(file, "backend"), "text")
 	for _, c := range []struct {
 		method, id string

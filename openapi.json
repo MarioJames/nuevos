@@ -4,6 +4,15 @@
       "AgentsAgent": {
         "additionalProperties": false,
         "properties": {
+          "collections": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "color": {
             "type": "string"
           },
@@ -60,6 +69,7 @@
           "model",
           "toolsets",
           "plugins",
+          "collections",
           "questions",
           "plugin",
           "created_at"
@@ -69,6 +79,15 @@
       "AgentsAgentBody": {
         "additionalProperties": false,
         "properties": {
+          "collections": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "color": {
             "minLength": 1,
             "type": "string"
@@ -456,6 +475,66 @@
         "required": [
           "code",
           "message"
+        ],
+        "type": "object"
+      },
+      "FilesCollection": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "files": {
+            "description": "number of files in the knowledge base",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "latest file change, or the creation time when there are no files",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "files",
+          "created_by",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "FilesCollectionBody": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 50,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "description"
         ],
         "type": "object"
       },
@@ -2306,6 +2385,132 @@
         "x-permission": "chat:write"
       }
     },
+    "/v1/knowledge/collections": {
+      "get": {
+        "operationId": "knowledge-get-collections",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FilesCollection"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "knowledge"
+        ],
+        "x-permission": "knowledge:read"
+      }
+    },
+    "/v1/knowledge/collections/{id}": {
+      "delete": {
+        "operationId": "knowledge-delete-collections-id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "knowledge"
+        ],
+        "x-owned": true,
+        "x-permission": "knowledge:write"
+      },
+      "put": {
+        "operationId": "knowledge-put-collections-id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FilesCollectionBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FilesCollection"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "tags": [
+          "knowledge"
+        ],
+        "x-owned": true,
+        "x-permission": "knowledge:write"
+      }
+    },
     "/v1/knowledge/files": {
       "get": {
         "operationId": "knowledge-get-files",
@@ -2341,6 +2546,16 @@
             "name": "search",
             "schema": {
               "description": "part of the title",
+              "type": "string"
+            }
+          },
+          {
+            "description": "only files of this knowledge base",
+            "explode": false,
+            "in": "query",
+            "name": "collection",
+            "schema": {
+              "description": "only files of this knowledge base",
               "type": "string"
             }
           }

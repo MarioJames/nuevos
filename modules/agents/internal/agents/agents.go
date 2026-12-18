@@ -30,15 +30,18 @@ type Agent struct {
 	Model        string    `json:"model"`
 	Toolsets     []string  `json:"toolsets" nullable:"false"`
 	Plugins      []string  `json:"plugins"`
+	Collections  []string  `json:"collections"`
 	Questions    []string  `json:"questions" nullable:"false"`
 	Plugin       string    `json:"plugin" nullable:"false"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
 const (
-	defaultID      = "default"
-	maxAgents      = 100
-	maxPluginNames = 100
+	defaultID          = "default"
+	maxAgents          = 100
+	maxPluginNames     = 100
+	maxCollectionNames = 100
+	maxCollectionIDLen = 200
 )
 
 // colors are the MARK_COLORS of the interface (ui/src/frame.tsx).
@@ -112,7 +115,7 @@ func (s *Service) findPluginAgent(ctx context.Context, tenant, id string) (modul
 	return module.PluginAgent{}, false, nil
 }
 
-const agentSelect = `SELECT id, name, color, description, instructions, model, toolsets, plugins, questions, '' AS plugin, created_at FROM agents.agents`
+const agentSelect = `SELECT id, name, color, description, instructions, model, toolsets, plugins, collections, questions, '' AS plugin, created_at FROM agents.agents`
 
 // A person sees only their own agents. A backend (no subject) sees all of them.
 func (s *Service) get(ctx context.Context, tenant, subject, id string) (Agent, error) {
@@ -215,7 +218,8 @@ func cleanNames(names []string) []string {
 
 type cleaned struct {
 	name, description, instructions, model string
-	toolsets, plugins, questions           []string
+	toolsets, plugins, collections         []string
+	questions                              []string
 }
 
 func validate(b agentBody) (cleaned, error) {
@@ -249,6 +253,21 @@ func validate(b agentBody) (cleaned, error) {
 			}
 			if !slices.Contains(c.plugins, name) {
 				c.plugins = append(c.plugins, name)
+			}
+		}
+	}
+	if b.Collections != nil {
+		if len(b.Collections) > maxCollectionNames {
+			return c, server.Invalid("there can be at most 100 knowledge bases")
+		}
+		c.collections = make([]string, 0, len(b.Collections))
+		for _, id := range b.Collections {
+			id = strings.TrimSpace(id)
+			if characters(id) < 1 || characters(id) > maxCollectionIDLen {
+				return c, server.Invalid("a knowledge base id must have 1 to 200 characters")
+			}
+			if !slices.Contains(c.collections, id) {
+				c.collections = append(c.collections, id)
 			}
 		}
 	}
@@ -289,13 +308,23 @@ func pluginGrant(plugins []string) map[string]any {
 	return map[string]any{"plugins": plugins}
 }
 
-func toolsetsOf(names, plugins []string) map[string]any {
+func knowledgeGrant(collections []string) map[string]any {
+	if collections == nil {
+		return map[string]any{}
+	}
+	return map[string]any{"collections": collections}
+}
+
+func toolsetsOf(names, plugins, collections []string) map[string]any {
 	out := make(map[string]any, len(names))
 	for _, name := range names {
 		out[name] = map[string]any{}
 	}
 	if slices.Contains(names, "plugins") {
 		out["plugins"] = pluginGrant(plugins)
+	}
+	if slices.Contains(names, "knowledge") {
+		out["knowledge"] = knowledgeGrant(collections)
 	}
 	return out
 }
@@ -309,7 +338,7 @@ func checkRequest(c cleaned) json.RawMessage {
 		r.System = c.instructions
 	}
 	if len(c.toolsets) > 0 {
-		r.Toolsets = toolsetsOf(c.toolsets, c.plugins)
+		r.Toolsets = toolsetsOf(c.toolsets, c.plugins, c.collections)
 	}
 	b, _ := json.Marshal(r)
 	return b
@@ -351,13 +380,13 @@ func (s *Service) put(ctx context.Context, me *server.Caller, in *putAgent) (Age
 		return Agent{}, err
 	}
 	tag, err := s.DB.Exec(ctx, `
-		INSERT INTO agents.agents AS a (tenant, id, created_by, name, color, description, instructions, model, toolsets, plugins, questions)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		INSERT INTO agents.agents AS a (tenant, id, created_by, name, color, description, instructions, model, toolsets, plugins, questions, collections)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT (tenant, id) DO UPDATE SET name = EXCLUDED.name, color = EXCLUDED.color, description = EXCLUDED.description,
 			instructions = EXCLUDED.instructions, model = EXCLUDED.model, toolsets = EXCLUDED.toolsets,
-			plugins = EXCLUDED.plugins, questions = EXCLUDED.questions, updated_at = now()
+			plugins = EXCLUDED.plugins, questions = EXCLUDED.questions, collections = EXCLUDED.collections, updated_at = now()
 		WHERE a.created_by = EXCLUDED.created_by`,
-		me.Tenant, in.ID, creator, c.name, in.Body.Color, c.description, c.instructions, c.model, c.toolsets, c.plugins, c.questions)
+		me.Tenant, in.ID, creator, c.name, in.Body.Color, c.description, c.instructions, c.model, c.toolsets, c.plugins, c.questions, c.collections)
 	if err != nil {
 		return Agent{}, err
 	}
@@ -413,6 +442,6 @@ func (s *Service) Agent(ctx context.Context, by server.Identity, id string) (jso
 		Model    string         `json:"model,omitempty"`
 		System   string         `json:"system"`
 		Toolsets map[string]any `json:"toolsets"`
-	}{Model: a.Model, System: a.Instructions, Toolsets: toolsetsOf(a.Toolsets, a.Plugins)}
+	}{Model: a.Model, System: a.Instructions, Toolsets: toolsetsOf(a.Toolsets, a.Plugins, a.Collections)}
 	return json.Marshal(out)
 }

@@ -33,6 +33,7 @@ type Service struct {
 	DB      *pgxpool.Pool
 	Embed   *embed.Client
 	Enqueue module.Publish
+	Signal  func(ctx context.Context, tx pgx.Tx, tenant, subject string) error
 }
 
 type version struct {
@@ -44,6 +45,17 @@ type version struct {
 // was published before stays searchable until the new one is ready.
 func (s *Service) put(ctx context.Context, me *server.Caller, in *upload) (f File, err error) {
 	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		var creator string
+		err := tx.QueryRow(ctx, `SELECT created_by FROM knowledge.collections WHERE tenant = $1 AND id = $2 FOR UPDATE`, me.Tenant, in.Collection).Scan(&creator)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return server.Invalid("unknown knowledge base: create it first, then upload the file into it")
+		}
+		if err != nil {
+			return err
+		}
+		if me.Owner != "" && creator != me.Owner {
+			return server.NotFound("collection")
+		}
 		rows, _ := tx.Query(ctx, `
 			INSERT INTO knowledge.files (tenant, id, collection, title, content_type, content, created_by, version, status)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, 1, 'processing')
@@ -57,7 +69,10 @@ func (s *Service) put(ctx context.Context, me *server.Caller, in *upload) (f Fil
 		} else if err != nil {
 			return err
 		}
-		return s.Enqueue(ctx, tx, "embed", me.Tenant, version{f.ID, f.Version})
+		if err := s.Enqueue(ctx, tx, "embed", me.Tenant, version{f.ID, f.Version}); err != nil {
+			return err
+		}
+		return s.signal(ctx, tx, me.Tenant, f.CreatedBy)
 	})
 	return f, err
 }
@@ -71,12 +86,12 @@ func (s *Service) get(ctx context.Context, tenant, id string) (File, error) {
 	return f, err
 }
 
-func (s *Service) list(ctx context.Context, tenant, search string, p server.Page) (l server.List[File], err error) {
-	const where = ` FROM knowledge.files WHERE tenant = $1 AND strpos(lower(title), lower($2)) > 0`
-	if err = s.DB.QueryRow(ctx, `SELECT count(*)`+where, tenant, search).Scan(&l.Total); err != nil {
+func (s *Service) list(ctx context.Context, tenant, search, collection string, p server.Page) (l server.List[File], err error) {
+	const where = ` FROM knowledge.files WHERE tenant = $1 AND strpos(lower(title), lower($2)) > 0 AND ($3 = '' OR collection = $3)`
+	if err = s.DB.QueryRow(ctx, `SELECT count(*)`+where, tenant, search, collection).Scan(&l.Total); err != nil {
 		return l, err
 	}
-	rows, _ := s.DB.Query(ctx, `SELECT `+columns+where+` ORDER BY updated_at DESC, id LIMIT $3 OFFSET $4`, tenant, search, p.Size, p.Offset())
+	rows, _ := s.DB.Query(ctx, `SELECT `+columns+where+` ORDER BY updated_at DESC, id LIMIT $4 OFFSET $5`, tenant, search, collection, p.Size, p.Offset())
 	l.Items, err = pgx.CollectRows(rows, pgx.RowToStructByPos[File])
 	return l, err
 }
@@ -100,7 +115,14 @@ func (s *Service) remove(ctx context.Context, me *server.Caller, id string) erro
 		if _, err := tx.Exec(ctx, `DELETE FROM knowledge.files WHERE tenant = $1 AND id = $2`, me.Tenant, id); err != nil {
 			return err
 		}
-		return index.Delete(ctx, tx, me.Tenant, id)
+		if err := index.Delete(ctx, tx, me.Tenant, id); err != nil {
+			return err
+		}
+		subject := owner
+		if subject == "" {
+			subject = me.Subject
+		}
+		return s.signal(ctx, tx, me.Tenant, subject)
 	})
 }
 
