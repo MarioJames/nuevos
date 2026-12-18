@@ -85,6 +85,11 @@ type Service struct {
 	// call; 60 seconds when zero. Tests shorten it to time a call out fast.
 	ExtraWait time.Duration
 
+	// CancelTimeout is how long an agent turn may stay open after it was
+	// cancelled before the server ends it itself; 30 seconds when zero.
+	// Tests shorten it.
+	CancelTimeout time.Duration
+
 	mu      sync.Mutex
 	hub     *hub
 	limiter *pairLimiter
@@ -315,13 +320,28 @@ func (s *Service) removeDevice(ctx context.Context, me *server.Caller, id string
 			return server.NotFound("device")
 		}
 		rows, _ := tx.Query(ctx, `UPDATE devices.calls SET output = '', error = $3, done_at = now()
-			WHERE tenant = $1 AND device_id = $2 AND done_at IS NULL RETURNING id`, me.Tenant, id, removedError)
-		calls, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			WHERE tenant = $1 AND device_id = $2 AND done_at IS NULL RETURNING id, kind`, me.Tenant, id, removedError)
+		type removedCall struct {
+			ID   string
+			Kind string
+		}
+		calls, err := pgx.CollectRows(rows, pgx.RowToStructByPos[removedCall])
 		if err != nil {
 			return err
 		}
 		for _, call := range calls {
-			if err := notifyDone(ctx, tx, call); err != nil {
+			if call.Kind == kindAgent {
+				// An agent turn ends with an event, like any of its results.
+				if _, err := insertNextAgentEventTx(ctx, tx, me.Tenant, call.ID, module.ExternalEvent{
+					Type: module.ExternalError, Code: module.ExternalFailed, Message: removedError,
+				}); err != nil {
+					return err
+				}
+				if err := notifyAgentEvent(ctx, tx, call.ID); err != nil {
+					return err
+				}
+			}
+			if err := notifyDone(ctx, tx, call.ID); err != nil {
 				return err
 			}
 		}
@@ -335,11 +355,14 @@ func (s *Service) removeDevice(ctx context.Context, me *server.Caller, id string
 // Expire ends open calls that passed their deadline and removes old pairings.
 // A tool call that is still waiting ends its own call on time, so this is for
 // rows whose waiting call is gone, such as after this instance crashed.
+// Agent turns have no deadline of their own: they end when the device answers,
+// when they are cancelled, or when the device stays offline, all checked here
+// and while their events are read.
 func (s *Service) Expire(ctx context.Context, _ module.Task) (module.Save, error) {
 	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		rows, _ := tx.Query(ctx, `UPDATE devices.calls
 			SET output = '', error = $1, done_at = now()
-			WHERE done_at IS NULL AND deadline <= now() RETURNING id`, timeoutError)
+			WHERE done_at IS NULL AND kind <> $2 AND deadline <= now() RETURNING id`, timeoutError, kindAgent)
 		calls, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
 			return err
@@ -349,8 +372,23 @@ func (s *Service) Expire(ctx context.Context, _ module.Task) (module.Save, error
 				return err
 			}
 		}
-		_, err = tx.Exec(ctx, `DELETE FROM devices.pairings WHERE expires_at <= now()`)
+		if _, err := tx.Exec(ctx, `DELETE FROM devices.pairings WHERE expires_at <= now()`); err != nil {
+			return err
+		}
+		// The events of a finished turn are only a transport record; the run
+		// keeps its own. Drop them once the turn has been over for 30 days.
+		if _, err := tx.Exec(ctx, `DELETE FROM devices.agent_events e WHERE EXISTS
+			(SELECT FROM devices.calls c WHERE c.tenant = e.tenant AND c.id = e.call_id
+				AND c.done_at IS NOT NULL AND c.done_at < now() - interval '30 days')`); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM devices.agent_decisions d WHERE EXISTS
+			(SELECT FROM devices.calls c WHERE c.tenant = d.tenant AND c.id = d.call_id
+				AND c.done_at IS NOT NULL AND c.done_at < now() - interval '30 days')`)
 		return err
 	})
-	return nil, err
+	if err != nil {
+		return nil, err
+	}
+	return nil, s.finishDueAgentTurns(ctx)
 }

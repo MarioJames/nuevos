@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/MarioJames/nuevos/module"
 	"github.com/MarioJames/nuevos/server"
 )
 
@@ -108,6 +109,7 @@ func (s *Service) RoutesLink(api *server.Group) {
 	api.Public("POST /link/pair", s.pairDevice)
 	api.Public("GET /link/calls", s.streamCalls)
 	api.Public("POST /link/calls/{id}", s.postResult)
+	api.Public("POST /link/calls/{id}/events", s.postAgentEvents)
 }
 
 type pairRequest struct {
@@ -277,6 +279,77 @@ func (s *Service) sendCalls(ctx context.Context, dev linkDevice, sent map[string
 	return nil
 }
 
+// sendAgentControl writes the decisions and cancels of open agent turns
+// that this stream has not sent yet. A fresh stream has sent none, so a
+// reconnect repeats them all; the client ignores repeats.
+func (s *Service) sendAgentControl(ctx context.Context, dev linkDevice, sentDecisions, sentCancels map[string]bool, write func(string) error) error {
+	rows, _ := s.DB.Query(ctx, `SELECT id, cancelled_at IS NOT NULL FROM devices.calls
+		WHERE tenant = $1 AND device_id = $2 AND kind = $3 AND done_at IS NULL ORDER BY created_at, id`,
+		dev.Tenant, dev.ID, kindAgent)
+	type openCall struct {
+		ID        string
+		Cancelled bool
+	}
+	opens, err := pgx.CollectRows(rows, pgx.RowToStructByPos[openCall])
+	if err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(opens))
+	for _, c := range opens {
+		ids = append(ids, c.ID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, _ = s.DB.Query(ctx, `SELECT call_id, request, allow FROM devices.agent_decisions
+		WHERE tenant = $1 AND call_id = ANY($2) ORDER BY created_at, call_id, request`, dev.Tenant, ids)
+	type decision struct {
+		Call    string
+		Request string
+		Allow   bool
+	}
+	decisions, err := pgx.CollectRows(rows, pgx.RowToStructByPos[decision])
+	if err != nil {
+		return err
+	}
+	for _, d := range decisions {
+		key := d.Call + "\x00" + d.Request
+		if sentDecisions[key] {
+			continue
+		}
+		b, err := json.Marshal(struct {
+			Call    string `json:"call"`
+			Request string `json:"request"`
+			Allow   bool   `json:"allow"`
+		}{Call: d.Call, Request: d.Request, Allow: d.Allow})
+		if err != nil {
+			return err
+		}
+		if err := write("event: decision\ndata: " + string(b) + "\n\n"); err != nil {
+			return err
+		}
+		sentDecisions[key] = true
+	}
+	// Decisions go first, so a reconnected device hears the person's answers
+	// before a cancel that came after them.
+	for _, c := range opens {
+		if !c.Cancelled || sentCancels[c.ID] {
+			continue
+		}
+		b, err := json.Marshal(struct {
+			Call string `json:"call"`
+		}{Call: c.ID})
+		if err != nil {
+			return err
+		}
+		if err := write("event: cancel\ndata: " + string(b) + "\n\n"); err != nil {
+			return err
+		}
+		sentCancels[c.ID] = true
+	}
+	return nil
+}
+
 // streamCalls serves the open calls of a device as server-sent events until
 // the device goes away or disconnects.
 func (s *Service) streamCalls(w http.ResponseWriter, r *http.Request) {
@@ -318,7 +391,17 @@ func (s *Service) streamCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sent := map[string]bool{}
-	if err := s.sendCalls(r.Context(), dev, sent, write); err != nil {
+	sentDecisions := map[string]bool{}
+	sentCancels := map[string]bool{}
+	// sendOpen sends new calls first, then the decisions and cancels of the
+	// open agent turns, which a new stream repeats and a live one sends once.
+	sendOpen := func() error {
+		if err := s.sendCalls(r.Context(), dev, sent, write); err != nil {
+			return err
+		}
+		return s.sendAgentControl(r.Context(), dev, sentDecisions, sentCancels, write)
+	}
+	if err := sendOpen(); err != nil {
 		return
 	}
 	keep := time.NewTicker(heartbeat)
@@ -335,7 +418,7 @@ func (s *Service) streamCalls(w http.ResponseWriter, r *http.Request) {
 			if err != nil || !exists {
 				return
 			}
-			if err := s.sendCalls(r.Context(), dev, sent, write); err != nil {
+			if err := sendOpen(); err != nil {
 				return
 			}
 			if err := write(": keep\n\n"); err != nil {
@@ -358,7 +441,7 @@ func (s *Service) streamCalls(w http.ResponseWriter, r *http.Request) {
 			if !exists {
 				return
 			}
-			if err := s.sendCalls(r.Context(), dev, sent, write); err != nil {
+			if err := sendOpen(); err != nil {
 				return
 			}
 		}
@@ -450,6 +533,128 @@ func (s *Service) postResult(w http.ResponseWriter, r *http.Request) {
 	}
 	if notFound {
 		fail(w, http.StatusNotFound, "not_found", "call not found")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type agentEventsRequest struct {
+	Events []module.ExternalEvent `json:"events"`
+}
+
+// gapError is the answer when a batch skips a seq: the device resends from
+// last+1 it says.
+type gapError struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Last    int64  `json:"last"`
+	} `json:"error"`
+}
+
+// postAgentEvents stores the events a device sends for one of its agent
+// turns. Events it already sent are ignored, a gap is answered 409 with the
+// last seq stored so the device resends from there, and a done or error
+// event finishes the turn.
+func (s *Service) postAgentEvents(w http.ResponseWriter, r *http.Request) {
+	dev, ok := s.deviceByToken(w, r)
+	if !ok {
+		return
+	}
+	var in agentEventsRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxResultBody))
+	if err := dec.Decode(&in); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			fail(w, http.StatusRequestEntityTooLarge, "too_large", "the events are too large")
+		} else {
+			fail(w, http.StatusBadRequest, "invalid_request", "the body must be JSON with events")
+		}
+		return
+	}
+	if len(in.Events) > 64 {
+		fail(w, http.StatusBadRequest, "invalid_request", "at most 64 events may be sent at once")
+		return
+	}
+	for i := range in.Events {
+		in.Events[i] = cleanAgentEvent(in.Events[i])
+		if err := validateAgentEvent(in.Events[i]); err != nil {
+			fail(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+	}
+	id := r.PathValue("id")
+	notFound := false
+	gap := false
+	var gapLast int64
+	ctx := r.Context()
+	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		var callDevice, kind string
+		var doneAt *time.Time
+		err := tx.QueryRow(ctx, `SELECT device_id, kind, done_at FROM devices.calls
+			WHERE tenant = $1 AND id = $2 FOR UPDATE`, dev.Tenant, id).Scan(&callDevice, &kind, &doneAt)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && (callDevice != dev.ID || kind != kindAgent)) {
+			notFound = true
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if doneAt != nil {
+			return nil // later events of a finished turn are ignored
+		}
+		var last int64
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) FROM devices.agent_events
+			WHERE tenant = $1 AND call_id = $2`, dev.Tenant, id).Scan(&last); err != nil {
+			return err
+		}
+		stored := false
+		for _, ev := range in.Events {
+			if ev.Seq <= last {
+				continue // sent before; a resent batch is safe
+			}
+			if ev.Seq > last+1 {
+				gap = true
+				gapLast = last
+				break
+			}
+			if err := insertAgentEventTx(ctx, tx, dev.Tenant, id, ev); err != nil {
+				return err
+			}
+			stored = true
+			last = ev.Seq
+			if ev.Type == module.ExternalDone || ev.Type == module.ExternalError {
+				output, errText := agentResultColumns(ev)
+				if _, err := tx.Exec(ctx, `UPDATE devices.calls SET output = $3, error = $4, done_at = now()
+					WHERE tenant = $1 AND id = $2 AND done_at IS NULL`, dev.Tenant, id, output, errText); err != nil {
+					return err
+				}
+				if err := notifyDone(ctx, tx, id); err != nil {
+					return err
+				}
+				break // events after the last one are ignored
+			}
+		}
+		if stored {
+			return notifyAgentEvent(ctx, tx, id)
+		}
+		return nil
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "devices: storing agent events", "error", err)
+		fail(w, http.StatusInternalServerError, "internal", "internal error")
+		return
+	}
+	if notFound {
+		fail(w, http.StatusNotFound, "not_found", "call not found")
+		return
+	}
+	if gap {
+		var body gapError
+		body.Error.Code = "gap"
+		body.Error.Message = "events are missing before this one; resend from the last stored seq"
+		body.Error.Last = gapLast
+		writeJSON(w, http.StatusConflict, body)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

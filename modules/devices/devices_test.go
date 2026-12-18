@@ -990,3 +990,411 @@ func TestRemovalAnswersWaitingCallEndsStreamAndKillsToken(t *testing.T) {
 		t.Fatalf("items after removal: %+v", got)
 	}
 }
+
+func (e *env) identity(who string) server.Identity {
+	return server.Identity{Tenant: "t", Subject: who}
+}
+
+func agentTurnFor(device string) module.ExternalTurn {
+	return module.ExternalTurn{
+		Program: module.ProgramClaudeCode,
+		Device:  device,
+		Dir:     "/tmp",
+		Message: "Reply with the word ok",
+		Ask:     true,
+		Auth:    module.AuthSubscription,
+	}
+}
+
+func (e *env) postAgentEvents(token, id, body string) (int, string) {
+	e.t.Helper()
+	return e.doDevice(token, "POST", "/v1/devices/link/calls/"+id+"/events", body)
+}
+
+// readEvent reads one named stream event with its data.
+func (st *stream) readEvent(t *testing.T) (string, string) {
+	t.Helper()
+	type result struct {
+		name string
+		data string
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		var name, data string
+		for {
+			line, err := st.reader.ReadString('\n')
+			if err != nil {
+				ch <- result{name, data, err}
+				return
+			}
+			line = strings.TrimRight(line, "\n")
+			switch {
+			case line == "":
+				if name != "" || data != "" {
+					ch <- result{name, data, nil}
+					return
+				}
+			case strings.HasPrefix(line, "event: "):
+				name = strings.TrimPrefix(line, "event: ")
+			case strings.HasPrefix(line, "data: "):
+				data = strings.TrimPrefix(line, "data: ")
+			}
+		}
+	}()
+	select {
+	case res := <-ch:
+		if res.err != nil {
+			t.Fatalf("reading a stream event: %v", res.err)
+		}
+		return res.name, res.data
+	case <-time.After(5 * time.Second):
+		t.Fatal("no stream event arrived within 5 seconds")
+		return "", ""
+	}
+}
+
+func checkNotFound(t *testing.T, err error) {
+	t.Helper()
+	var se *server.Error
+	if !errors.As(err, &se) || se.Status != 404 {
+		t.Fatalf("error %v, want *server.Error 404", err)
+	}
+}
+
+func TestExternalOfferedAndBeginChecksOwner(t *testing.T) {
+	e := newEnv(t, "https://nuevos.example.com")
+	ext, ok := module.Find[module.External](e.h.Offers)
+	if !ok || ext == nil {
+		t.Fatal("module.External is not offered")
+	}
+	annDev := e.pairDevice("ann", "annpc")
+	bobDev := e.pairDevice("bob", "bobpc")
+	e.online(annDev.Device)
+
+	// Another person's device, and an unknown device, are both 404.
+	checkNotFound(t, ext.Begin(context.Background(), e.identity("ann"), "run_1:1", agentTurnFor(bobDev.Device)))
+	checkNotFound(t, ext.Begin(context.Background(), e.identity("ann"), "run_1:1", agentTurnFor("d_missing")))
+	if n := e.callCount(); n != 0 {
+		t.Fatalf("refused begins made %d calls, want 0", n)
+	}
+
+	// A begin is repeatable: the second starts nothing.
+	if err := ext.Begin(context.Background(), e.identity("ann"), "run_1:1", agentTurnFor(annDev.Device)); err != nil {
+		t.Fatal(err)
+	}
+	again := agentTurnFor(annDev.Device)
+	again.Message = "a different message"
+	if err := ext.Begin(context.Background(), e.identity("ann"), "run_1:1", again); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.callCount(); n != 1 {
+		t.Fatalf("repeated begin made %d calls, want 1", n)
+	}
+
+	// Another person finds neither the turn nor a way to act on it.
+	checkNotFound(t, ext.Begin(context.Background(), e.identity("bob"), "run_1:1", agentTurnFor(bobDev.Device)))
+	_, err := ext.Events(context.Background(), e.identity("bob"), "run_1:1", 0, 0)
+	checkNotFound(t, err)
+	checkNotFound(t, ext.Decide(context.Background(), e.identity("bob"), "run_1:1", "req_1", true))
+	checkNotFound(t, ext.Cancel(context.Background(), e.identity("bob"), "run_1:1"))
+	_, err = ext.Events(context.Background(), e.identity("ann"), "run_missing:1", 0, 0)
+	checkNotFound(t, err)
+}
+
+func TestExternalOfflineAtBegin(t *testing.T) {
+	e := newEnv(t, "https://nuevos.example.com")
+	ext, _ := module.Find[module.External](e.h.Offers)
+	dev := e.pairDevice("ann", "desk") // never seen, so offline
+
+	if err := ext.Begin(context.Background(), e.identity("ann"), "run_1:1", agentTurnFor(dev.Device)); err != nil {
+		t.Fatal(err)
+	}
+	events, err := ext.Events(context.Background(), e.identity("ann"), "run_1:1", 0, 0)
+	if err != nil || len(events) != 1 || events[0].Seq != 1 || events[0].Type != module.ExternalError || events[0].Code != module.ExternalOffline {
+		t.Fatalf("offline events: %+v %v, want one offline error at seq 1", events, err)
+	}
+	// Repeating the begin starts nothing and adds no second event.
+	if err := ext.Begin(context.Background(), e.identity("ann"), "run_1:1", agentTurnFor(dev.Device)); err != nil {
+		t.Fatal(err)
+	}
+	events, err = ext.Events(context.Background(), e.identity("ann"), "run_1:1", 0, 0)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("events after repeated begin: %+v %v, want still one", events, err)
+	}
+	if events, err := ext.Events(context.Background(), e.identity("ann"), "run_1:1", 1, 0); err != nil || len(events) != 0 {
+		t.Fatalf("events after seq 1: %+v %v, want none", events, err)
+	}
+}
+
+func TestExternalEventsStoredInOrderGapAndDone(t *testing.T) {
+	e := newEnv(t, "https://nuevos.example.com")
+	ext, _ := module.Find[module.External](e.h.Offers)
+	dev := e.pairDevice("ann", "desk")
+	bob := e.pairDevice("bob", "bobpc")
+	e.online(dev.Device)
+	if err := ext.Begin(context.Background(), e.identity("ann"), "run_1:1", agentTurnFor(dev.Device)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Another device cannot post to this turn.
+	if code, b := e.postAgentEvents(bob.Token, "run_1:1", `{"events":[{"seq":1,"type":"text","text":"hi"}]}`); code != 404 {
+		t.Fatalf("bob posts to ann's turn: %d %s, want 404", code, b)
+	}
+	if code, b := e.postAgentEvents(dev.Token, "run_1:1", `{"events":[
+		{"seq":1,"type":"text","text":"hi"},
+		{"seq":2,"type":"tool","id":"tool_1","name":"Bash","input":"{\"command\":\"ls\"}"}]}`); code != 204 {
+		t.Fatalf("post events: %d %s, want 204", code, b)
+	}
+	// Duplicates are ignored, so a resent batch is safe.
+	if code, b := e.postAgentEvents(dev.Token, "run_1:1", `{"events":[
+		{"seq":1,"type":"text","text":"hi again"},
+		{"seq":2,"type":"tool","id":"tool_1","name":"Bash","input":"{}"}]}`); code != 204 {
+		t.Fatalf("repost events: %d %s, want 204", code, b)
+	}
+	// A gap answers 409 with the last seq stored.
+	if code, b := e.postAgentEvents(dev.Token, "run_1:1", `{"events":[{"seq":4,"type":"done","text":"ok"}]}`); code != 409 || !strings.Contains(b, `"code":"gap"`) || !strings.Contains(b, `"last":2`) {
+		t.Fatalf("gap events: %d %s, want 409 gap last 2", code, b)
+	}
+	// Types and sizes are checked before anything is stored.
+	big, _ := json.Marshal(map[string]any{"events": []map[string]any{{"seq": 3, "type": "result", "id": "tool_1", "output": strings.Repeat("x", 30001)}}})
+	if code, b := e.postAgentEvents(dev.Token, "run_1:1", string(big)); code != 400 {
+		t.Fatalf("oversized output: %d %s, want 400", code, b)
+	}
+	if code, b := e.postAgentEvents(dev.Token, "run_1:1", `{"events":[{"seq":3,"type":"nope"}]}`); code != 400 {
+		t.Fatalf("unknown type: %d %s, want 400", code, b)
+	}
+	many, _ := json.Marshal(struct {
+		Events []module.ExternalEvent `json:"events"`
+	}{Events: func() []module.ExternalEvent {
+		out := make([]module.ExternalEvent, 65)
+		for i := range out {
+			out[i] = module.ExternalEvent{Seq: int64(i + 3), Type: module.ExternalText, Text: "x"}
+		}
+		return out
+	}()})
+	if code, b := e.postAgentEvents(dev.Token, "run_1:1", string(many)); code != 400 {
+		t.Fatalf("65 events: %d %s, want 400", code, b)
+	}
+	var count int
+	if err := e.h.DB.QueryRow(context.Background(), `SELECT count(*) FROM devices.agent_events WHERE call_id = 'run_1:1'`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("stored events after refused posts: %d (%v), want 2", count, err)
+	}
+
+	// Done finishes the turn; later events are ignored with 204.
+	if code, b := e.postAgentEvents(dev.Token, "run_1:1", `{"events":[{"seq":3,"type":"done","text":"ok","input_tokens":10,"output_tokens":2},{"seq":4,"type":"text","text":"late"}]}`); code != 204 {
+		t.Fatalf("post done: %d %s, want 204", code, b)
+	}
+	if code, b := e.postAgentEvents(dev.Token, "run_1:1", `{"events":[{"seq":4,"type":"text","text":"late"}]}`); code != 204 {
+		t.Fatalf("post after done: %d %s, want 204", code, b)
+	}
+	events, err := ext.Events(context.Background(), e.identity("ann"), "run_1:1", 0, 0)
+	if err != nil || len(events) != 3 {
+		t.Fatalf("events: %+v %v, want 3", events, err)
+	}
+	if events[0].Seq != 1 || events[0].Text != "hi" || events[1].Seq != 2 || events[1].Name != "Bash" ||
+		events[2].Seq != 3 || events[2].Type != module.ExternalDone || events[2].Text != "ok" || events[2].InputTokens != 10 || events[2].OutputTokens != 2 {
+		t.Fatalf("stored events in order: %+v", events)
+	}
+	events, err = ext.Events(context.Background(), e.identity("ann"), "run_1:1", 2, 0)
+	if err != nil || len(events) != 1 || events[0].Seq != 3 {
+		t.Fatalf("events after 2: %+v %v, want only seq 3", events, err)
+	}
+}
+
+func TestExternalEventsWaitsAndWakes(t *testing.T) {
+	e := newEnv(t, "https://nuevos.example.com")
+	ext, _ := module.Find[module.External](e.h.Offers)
+	dev := e.pairDevice("ann", "desk")
+	e.online(dev.Device)
+	if err := ext.Begin(context.Background(), e.identity("ann"), "run_1:1", agentTurnFor(dev.Device)); err != nil {
+		t.Fatal(err)
+	}
+
+	type outcome struct {
+		events []module.ExternalEvent
+		err    error
+	}
+	ch := make(chan outcome, 1)
+	go func() {
+		events, err := ext.Events(context.Background(), e.identity("ann"), "run_1:1", 0, 5*time.Second)
+		ch <- outcome{events, err}
+	}()
+	select {
+	case got := <-ch:
+		t.Fatalf("events returned before any was posted: %+v", got)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if code, b := e.postAgentEvents(dev.Token, "run_1:1", `{"events":[{"seq":1,"type":"text","text":"hi"}]}`); code != 204 {
+		t.Fatalf("post event: %d %s, want 204", code, b)
+	}
+	select {
+	case got := <-ch:
+		if got.err != nil || len(got.events) != 1 || got.events[0].Text != "hi" {
+			t.Fatalf("woken events: %+v err=%v, want seq 1 hi", got.events, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("waiting Events did not wake on a new event")
+	}
+
+	// A wait that passes returns none.
+	events, err := ext.Events(context.Background(), e.identity("ann"), "run_1:1", 1, 200*time.Millisecond)
+	if err != nil || len(events) != 0 {
+		t.Fatalf("events after a passing wait: %+v %v, want none", events, err)
+	}
+}
+
+func TestExternalDecideAndCancelReachStreamAndResend(t *testing.T) {
+	e := newEnv(t, "https://nuevos.example.com")
+	ext, _ := module.Find[module.External](e.h.Offers)
+	dev := e.pairDevice("ann", "desk")
+	st := e.openStream(dev.Token)
+	readExact(t, st.reader, "retry: 3000\n\nevent: ready\ndata: {}\n\n")
+
+	if err := ext.Begin(context.Background(), e.identity("ann"), "run_1:1", agentTurnFor(dev.Device)); err != nil {
+		t.Fatal(err)
+	}
+	name, data := st.readEvent(t)
+	if name != "call" || !strings.Contains(data, `"id":"run_1:1"`) || !strings.Contains(data, `"kind":"agent"`) ||
+		!strings.Contains(data, `"program":"claude-code"`) || !strings.Contains(data, `"device":"`+dev.Device+`"`) {
+		t.Fatalf("agent call event: %s %s", name, data)
+	}
+
+	if err := ext.Decide(context.Background(), e.identity("ann"), "run_1:1", "req_1", true); err != nil {
+		t.Fatal(err)
+	}
+	name, data = st.readEvent(t)
+	var decision struct {
+		Call    string `json:"call"`
+		Request string `json:"request"`
+		Allow   bool   `json:"allow"`
+	}
+	if name != "decision" {
+		t.Fatalf("decision event name: %q data %s, want decision", name, data)
+	}
+	if err := json.Unmarshal([]byte(data), &decision); err != nil || decision.Call != "run_1:1" || decision.Request != "req_1" || !decision.Allow {
+		t.Fatalf("decision event: %s (%v)", data, err)
+	}
+	// The same decision again is stored once and not sent again live.
+	if err := ext.Decide(context.Background(), e.identity("ann"), "run_1:1", "req_1", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := ext.Cancel(context.Background(), e.identity("ann"), "run_1:1"); err != nil {
+		t.Fatal(err)
+	}
+	name, data = st.readEvent(t)
+	var cancelMsg struct {
+		Call string `json:"call"`
+	}
+	if name != "cancel" {
+		t.Fatalf("cancel event name: %q data %s, want cancel (a repeated decision came first)", name, data)
+	}
+	if err := json.Unmarshal([]byte(data), &cancelMsg); err != nil || cancelMsg.Call != "run_1:1" {
+		t.Fatalf("cancel event: %s (%v)", data, err)
+	}
+	st.cancel()
+	st.resp.Body.Close()
+
+	// A reconnect repeats the open call, the decision and the cancel.
+	st2 := e.openStream(dev.Token)
+	readExact(t, st2.reader, "retry: 3000\n\nevent: ready\ndata: {}\n\n")
+	name, data = st2.readEvent(t)
+	if name != "call" || !strings.Contains(data, `"id":"run_1:1"`) {
+		t.Fatalf("reconnect call event: %s %s", name, data)
+	}
+	seen := map[string]string{}
+	for range 2 {
+		n, d := st2.readEvent(t)
+		seen[n] = d
+	}
+	if _, ok := seen["decision"]; !ok {
+		t.Fatalf("reconnect did not resend the decision: %v", seen)
+	}
+	if _, ok := seen["cancel"]; !ok {
+		t.Fatalf("reconnect did not resend the cancel: %v", seen)
+	}
+	if err := json.Unmarshal([]byte(seen["decision"]), &decision); err != nil || !decision.Allow || decision.Request != "req_1" {
+		t.Fatalf("resent decision: %s (%v), want the first allow=true", seen["decision"], err)
+	}
+	st2.cancel()
+	st2.resp.Body.Close()
+}
+
+func TestExternalCancelWithoutAnswerEndsCancelled(t *testing.T) {
+	e := newEnv(t, "https://nuevos.example.com")
+	ext, _ := module.Find[module.External](e.h.Offers)
+	e.svc.CancelTimeout = 150 * time.Millisecond
+	dev := e.pairDevice("ann", "desk")
+	e.online(dev.Device)
+	if err := ext.Begin(context.Background(), e.identity("ann"), "run_1:1", agentTurnFor(dev.Device)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ext.Cancel(context.Background(), e.identity("ann"), "run_1:1"); err != nil {
+		t.Fatal(err)
+	}
+	events, err := ext.Events(context.Background(), e.identity("ann"), "run_1:1", 0, 5*time.Second)
+	if err != nil || len(events) != 1 || events[0].Type != module.ExternalError || events[0].Code != module.ExternalCancelled {
+		t.Fatalf("cancelled turn events: %+v %v, want one cancelled error", events, err)
+	}
+	// A decision for the finished turn is ignored, and cancelling again is fine.
+	if err := ext.Decide(context.Background(), e.identity("ann"), "run_1:1", "req_1", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := ext.Cancel(context.Background(), e.identity("ann"), "run_1:1"); err != nil {
+		t.Fatal(err)
+	}
+	var decisions int
+	if err := e.h.DB.QueryRow(context.Background(), `SELECT count(*) FROM devices.agent_decisions WHERE call_id = 'run_1:1'`).Scan(&decisions); err != nil || decisions != 0 {
+		t.Fatalf("decisions of a finished turn: %d (%v), want 0", decisions, err)
+	}
+}
+
+func TestExternalExpireDeletesOldTurnEventsAndDecisions(t *testing.T) {
+	e := newEnv(t, "https://nuevos.example.com")
+	ext, _ := module.Find[module.External](e.h.Offers)
+	dev := e.pairDevice("ann", "desk")
+	e.online(dev.Device)
+	if err := ext.Begin(context.Background(), e.identity("ann"), "run_1:1", agentTurnFor(dev.Device)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ext.Decide(context.Background(), e.identity("ann"), "run_1:1", "req_1", true); err != nil {
+		t.Fatal(err)
+	}
+	if code, b := e.postAgentEvents(dev.Token, "run_1:1", `{"events":[{"seq":1,"type":"done","text":"ok"}]}`); code != 204 {
+		t.Fatalf("post done: %d %s, want 204", code, b)
+	}
+	if _, err := e.h.DB.Exec(context.Background(), `UPDATE devices.calls SET done_at = now() - interval '31 days' WHERE id = 'run_1:1'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Expire(context.Background(), module.Task{}); err != nil {
+		t.Fatal(err)
+	}
+	var events, decisions int
+	if err := e.h.DB.QueryRow(context.Background(), `SELECT count(*) FROM devices.agent_events WHERE call_id = 'run_1:1'`).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.h.DB.QueryRow(context.Background(), `SELECT count(*) FROM devices.agent_decisions WHERE call_id = 'run_1:1'`).Scan(&decisions); err != nil {
+		t.Fatal(err)
+	}
+	if events != 0 || decisions != 0 {
+		t.Fatalf("old turn left %d events and %d decisions, want 0 and 0", events, decisions)
+	}
+}
+
+func TestExternalDeviceGoingOfflineEndsTurn(t *testing.T) {
+	e := newEnv(t, "https://nuevos.example.com")
+	ext, _ := module.Find[module.External](e.h.Offers)
+	dev := e.pairDevice("ann", "desk")
+	e.online(dev.Device)
+	if err := ext.Begin(context.Background(), e.identity("ann"), "run_1:1", agentTurnFor(dev.Device)); err != nil {
+		t.Fatal(err)
+	}
+	e.offline(dev.Device) // seen two minutes ago
+	if _, err := e.svc.Expire(context.Background(), module.Task{}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := ext.Events(context.Background(), e.identity("ann"), "run_1:1", 0, 0)
+	if err != nil || len(events) != 1 || events[0].Seq != 1 || events[0].Type != module.ExternalError || events[0].Code != module.ExternalOffline {
+		t.Fatalf("offline turn events: %+v %v, want one offline error at seq 1", events, err)
+	}
+}

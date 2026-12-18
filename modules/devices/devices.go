@@ -23,6 +23,7 @@ func Open(ctx context.Context, d module.Deps) (module.Parts, error) {
 	s := &devicesvc.Service{DB: d.DB, URL: d.URL, Signal: d.Signal}
 	s.Routes(d.API)
 	s.RoutesLink(d.API)
+	d.Offers.Add(s)
 	// The listener for new calls runs with this build and ends with it.
 	listen, stop := context.WithCancel(context.Background())
 	if err := s.StartHub(listen); err != nil {

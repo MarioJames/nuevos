@@ -33,7 +33,27 @@ CREATE TABLE devices.calls (
   output text NOT NULL DEFAULT '',
   error text NOT NULL DEFAULT '',
   done_at timestamptz,
-  created_at timestamptz NOT NULL DEFAULT now()
+  created_at timestamptz NOT NULL DEFAULT now(),
+  cancelled_at timestamptz
 );
 
 CREATE INDEX calls_device_idx ON devices.calls (device_id) WHERE done_at IS NULL;
+
+CREATE TABLE devices.agent_events (
+  tenant text NOT NULL,
+  call_id text NOT NULL,
+  seq bigint NOT NULL,
+  type text NOT NULL,
+  data jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant, call_id, seq)
+);
+
+CREATE TABLE devices.agent_decisions (
+  tenant text NOT NULL,
+  call_id text NOT NULL,
+  request text NOT NULL,
+  allow boolean NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant, call_id, request)
+);
