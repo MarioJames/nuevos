@@ -92,8 +92,7 @@ func TestTools(t *testing.T) {
 		"Installed: python3 with pandas, numpy, scipy, matplotlib (Chinese text renders), openpyxl, " +
 		"xlsxwriter, python-docx, python-pptx, pypdf, pdfplumber, reportlab, Pillow, lxml and pytest; " +
 		"node with pptxgenjs and tsx; LibreOffice (soffice --headless --convert-to pdf), pandoc, " +
-		"poppler-utils (pdftotext, pdftoppm), git, gcc, make, rg, jq. Files for the person must be made " +
-		"with the export tool; files left in the sandbox are not shown to them."
+		"poppler-utils (pdftotext, pdftoppm), git, gcc, make, rg, jq."
 	if where != wantWhere {
 		t.Fatalf("where = %q, want %q", where, wantWhere)
 	}
@@ -122,6 +121,9 @@ func TestTools(t *testing.T) {
 		}
 		if !strings.Contains(tool.Description, "/work") {
 			t.Errorf("%s does not mention /work", tool.Name)
+		}
+		if changes := tool.Name != "read"; strings.Contains(tool.Description, deliver) != changes {
+			t.Errorf("%s: the rule about export is there = %v, want %v", tool.Name, !changes, changes)
 		}
 	}
 }
