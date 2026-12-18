@@ -38,7 +38,7 @@ func TestManifests(t *testing.T) {
 				_ = os.WriteFile(filepath.Join("modules", m, "module.json"), []byte(body), 0o644)
 				_ = os.WriteFile(filepath.Join("modules", m, m+".go"), []byte("package "+m), 0o644)
 			}
-			if err := pack("out", c.only, "", ""); err == nil || !strings.Contains(err.Error(), c.want) {
+			if err := pack("out", c.only, "", "", true); err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatal(err)
 			}
 		})
@@ -135,14 +135,14 @@ func TestExtraErrors(t *testing.T) {
 			if strings.Contains(c.want, "needs module") {
 				only = "hello"
 			}
-			if err := pack("out", only, "", strings.Join(extra, ",")); err == nil || !strings.Contains(err.Error(), c.want) {
+			if err := pack("out", only, "", strings.Join(extra, ","), true); err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatal(err)
 			}
 		})
 	}
 
 	t.Run("extra without -o", func(t *testing.T) {
-		if err := pack("", "", "", "/nonexistent/hello"); err == nil || !strings.Contains(err.Error(), "-extra needs -o") {
+		if err := pack("", "", "", "/nonexistent/hello", true); err == nil || !strings.Contains(err.Error(), "-extra needs -o") {
 			t.Fatal(err)
 		}
 	})

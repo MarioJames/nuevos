@@ -7,8 +7,8 @@ and serves a built web interface when configured.
 It is one program, `./cmd/nuevos`, containing the engine and the modules under
 `modules/`: `access` (people, workspaces, sign-in), `knowledge` (documents and
 search), `agents`, `chat`, `schedules` (start agents at set times), `web`,
-`sandbox` and `plugins` (see below). A module is on when the settings have a
-section with its name (`"knowledge": {...}`).
+`sandbox`, `devices` (pair a person's computer) and `plugins` (see below). A
+module is on when the settings have a section with its name (`"knowledge": {...}`).
 
 ## Requirements
 
@@ -233,6 +233,46 @@ Onlyboxes docker worker's environment to its name, for example
 `nuevos-sandbox:bench` after
 `docker build -t nuevos-sandbox:bench modules/sandbox/image`.
 
+## Devices
+
+A person can pair their own computer: a signed-in person asks for a pairing
+code (`POST /v1/devices/pairings`), which is valid for ten minutes and one use,
+and runs the command it answers with on that computer. The client program
+connects out to Nuevos and keeps an event stream open; Nuevos never connects
+to it. Listing, renaming and removing devices is under `/v1/devices/items`,
+always for the signed-in person only, even with range `all`. A device counts
+as online while it was seen in the last 45 seconds.
+
+Runs of a person get the `devices__list`, `devices__run`, `devices__read`,
+`devices__write` and `devices__edit` tools, to work with files and commands on
+a paired computer of that person. A call is sent over the open stream of the
+device and the run waits for its result; a device that does not answer in time
+is reported to the run. Removing a device ends open calls with an error and
+stops its token at once. Pairing needs `platform.url` to be set.
+
+To install the client on the computer to pair, open the settings page
+「设备」 and choose 「连接设备」: it offers a download for that system (with
+the other systems listed as well) and then shows the command to run in a
+terminal. After downloading on Linux or macOS, make the file executable and
+run the command it shows:
+
+```sh
+chmod +x nuevos-device
+nuevos-device connect --server <url> --code <code>
+```
+
+On macOS the downloaded file is quarantined and will not run until the
+quarantine attribute is removed:
+
+```sh
+xattr -d com.apple.quarantine nuevos-device
+```
+
+Windows downloads end in `.exe` and need neither step. `cmd/pack` builds the
+downloads for linux/amd64, linux/arm64, darwin/amd64, darwin/arm64,
+windows/amd64 and windows/arm64 into `web/downloads/` next to the web
+interface (pass `-devices=false` to skip them).
+
 ## Several instances
 
 Run as many instances as you like against one database, behind any load
@@ -287,10 +327,12 @@ does; it may talk HTTP/1.1 to nuevos) and do not let the proxy buffer
 
 ```sh
 pnpm install
-go run ./cmd/pack -o dist                      # dist/nuevos and dist/web
+go run ./cmd/pack -o dist                      # dist/nuevos, dist/web and the device downloads in dist/web/downloads
 NUEVOS_WEB=dist/web ./dist/nuevos
 go run ./cmd/pack -o dist -theme colours.css   # with the colours of one deployment
 ```
+
+Pass `-devices=false` to skip the device downloads in `dist/web/downloads`.
 
 `colours.css` sets `--lobe-*` variables of `@lobehub/ui` for `:root` and
 `[data-theme='dark']`. It is loaded last and is not part of this repository.

@@ -7,6 +7,7 @@ import (
 	"github.com/MarioJames/nuevos/modules/access"
 	"github.com/MarioJames/nuevos/modules/agents"
 	"github.com/MarioJames/nuevos/modules/chat"
+	"github.com/MarioJames/nuevos/modules/devices"
 	"github.com/MarioJames/nuevos/modules/knowledge"
 	"github.com/MarioJames/nuevos/modules/memory"
 	"github.com/MarioJames/nuevos/modules/notices"
@@ -21,6 +22,7 @@ var modules = []module.Definition{
 	{Name: "access", Manifest: module.Manifest{Requires: []string(nil), Publishes: []string(nil), Receives: []string(nil)}, Open: access.Open},
 	{Name: "agents", Manifest: module.Manifest{Requires: []string(nil), Publishes: []string(nil), Receives: []string(nil)}, Open: agents.Open},
 	{Name: "chat", Manifest: module.Manifest{Requires: []string{"agents"}, Publishes: []string(nil), Receives: []string{"runs.status"}}, Open: chat.Open},
+	{Name: "devices", Manifest: module.Manifest{Requires: []string(nil), Publishes: []string(nil), Receives: []string(nil)}, Open: devices.Open},
 	{Name: "knowledge", Manifest: module.Manifest{Requires: []string(nil), Publishes: []string(nil), Receives: []string(nil)}, Open: knowledge.Open},
 	{Name: "memory", Manifest: module.Manifest{Requires: []string(nil), Publishes: []string(nil), Receives: []string(nil)}, Open: memory.Open},
 	{Name: "notices", Manifest: module.Manifest{Requires: []string(nil), Publishes: []string(nil), Receives: []string(nil)}, Open: notices.Open},

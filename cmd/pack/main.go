@@ -5,6 +5,7 @@
 //	go run ./cmd/pack -o dist [-modules a,b]         build only these modules
 //	                -theme colours.css               with the colours of one deployment
 //	                -extra /path/to/crm,/path/to/x   add modules from outside this repository (needs -o)
+//	                -devices=false                   skip the nuevos-device downloads
 package main
 
 import (
@@ -18,6 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/MarioJames/nuevos/module"
 )
@@ -29,8 +31,9 @@ func main() {
 	only := flag.String("modules", "", "comma-separated; all when empty")
 	theme := flag.String("theme", "", "style sheet with the colours of this deployment")
 	extra := flag.String("extra", "", "comma-separated directories of modules outside this repository; needs -o")
+	devices := flag.Bool("devices", true, "also build the nuevos-device downloads")
 	flag.Parse()
-	if err := pack(*out, *only, *theme, *extra); err != nil {
+	if err := pack(*out, *only, *theme, *extra, *devices); err != nil {
 		fmt.Fprintln(os.Stderr, "pack:", err)
 		os.Exit(1)
 	}
@@ -199,7 +202,7 @@ func source(mods []mod) ([]byte, error) {
 	return format.Source([]byte(b.String()))
 }
 
-func pack(out, only, theme, extra string) error {
+func pack(out, only, theme, extra string, devices bool) error {
 	var paths []string
 	for _, p := range strings.Split(extra, ",") {
 		if p = strings.TrimSpace(p); p != "" {
@@ -328,7 +331,69 @@ func pack(out, only, theme, extra string) error {
 		}
 		env = append(env, "NUEVOS_THEME="+file)
 	}
-	return run(env, "node_modules/.bin/vite", "build", "ui", "--outDir", web, "--emptyOutDir", "--logLevel", "warn")
+	if err := run(env, "node_modules/.bin/vite", "build", "ui", "--outDir", web, "--emptyOutDir", "--logLevel", "warn"); err != nil {
+		return err
+	}
+	// After the web build: it empties its output directory.
+	if devices {
+		return buildDevices(web, build)
+	}
+	return nil
+}
+
+// buildDevices cross-compiles the device client for every supported system
+// into web/downloads, for the settings page to link to. The builds run in
+// parallel and each prints its size when it is done.
+func buildDevices(web string, build []string) error {
+	targets := [][2]string{
+		{"linux", "amd64"},
+		{"linux", "arm64"},
+		{"darwin", "amd64"},
+		{"darwin", "arm64"},
+		{"windows", "amd64"},
+		{"windows", "arm64"},
+	}
+	dir := filepath.Join(web, "downloads")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var firstErr error
+	for _, target := range targets {
+		wg.Add(1)
+		go func(goos, goarch string) {
+			defer wg.Done()
+			file := "nuevos-device-" + goos + "-" + goarch
+			if goos == "windows" {
+				file += ".exe"
+			}
+			out := filepath.Join(dir, file)
+			env := append(slices.Clone(build), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
+			if err := run(env, "go", "build", "-trimpath", "-ldflags=-s -w", "-o", out, "./cmd/nuevos-device"); err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = fmt.Errorf("nuevos-device %s/%s: %w", goos, goarch, err)
+				}
+				mu.Unlock()
+				return
+			}
+			info, err := os.Stat(out)
+			if err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				mu.Unlock()
+				return
+			}
+			mu.Lock()
+			fmt.Printf("%s %d bytes\n", out, info.Size())
+			mu.Unlock()
+		}(target[0], target[1])
+	}
+	wg.Wait()
+	return firstErr
 }
 
 func names(mods []mod) (all []string) {
