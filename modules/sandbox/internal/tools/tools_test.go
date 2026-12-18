@@ -87,6 +87,16 @@ func TestMediaType(t *testing.T) {
 }
 
 func TestTools(t *testing.T) {
+	wantWhere := "Files that the person sent are in /work. Files of plugins are in " + module.PluginRoot + ". " +
+		"There is no internet and no internal network access, so nothing can be installed. " +
+		"Installed: python3 with pandas, numpy, scipy, matplotlib (Chinese text renders), openpyxl, " +
+		"xlsxwriter, python-docx, python-pptx, pypdf, pdfplumber, reportlab, Pillow, lxml and pytest; " +
+		"node with pptxgenjs and tsx; LibreOffice (soffice --headless --convert-to pdf), pandoc, " +
+		"poppler-utils (pdftotext, pdftoppm), git, gcc, make, rg, jq. Files for the person must be made " +
+		"with the export tool; files left in the sandbox are not shown to them."
+	if where != wantWhere {
+		t.Fatalf("where = %q, want %q", where, wantWhere)
+	}
 	list, err := (&Toolset{}).Tools(context.Background(), module.Scope{})
 	if err != nil {
 		t.Fatal(err)

@@ -46,6 +46,56 @@ func TestMistakesAreReportedTogether(t *testing.T) {
 	}
 }
 
+func TestEffortAndThinking(t *testing.T) {
+	tests := []struct {
+		name         string
+		model        string
+		wantErr      string
+		wantEffort   string
+		wantThinking string
+	}{
+		{
+			name:       "valid effort",
+			model:      `{"protocol":"openai-chat","base_url":"http://x","api_key_secret":"k","effort":"high"}`,
+			wantEffort: "high",
+		},
+		{
+			name:    "invalid effort",
+			model:   `{"protocol":"openai-chat","base_url":"http://x","api_key_secret":"k","effort":"extreme"}`,
+			wantErr: "extreme",
+		},
+		{
+			name:    "thinking on a non-anthropic protocol",
+			model:   `{"protocol":"openai-responses","base_url":"http://x","api_key_secret":"k","thinking":"adaptive"}`,
+			wantErr: "thinking",
+		},
+		{
+			name:         "thinking off on anthropic",
+			model:        `{"protocol":"anthropic","base_url":"http://x","api_key_secret":"k","thinking":"off"}`,
+			wantThinking: "off",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			section := json.RawMessage(`{"models":{"a":` + tc.model + `}}`)
+			c, err := Load(context.Background(), section, secrets{"k": "v"})
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want mention of %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			got := c.Models["a"]
+			if got.Effort != tc.wantEffort || got.Thinking != tc.wantThinking {
+				t.Errorf("model effort/thinking = %q/%q, want %q/%q", got.Effort, got.Thinking, tc.wantEffort, tc.wantThinking)
+			}
+		})
+	}
+}
+
 type secrets map[string]string
 
 func (s secrets) Get(_ context.Context, _, name string) (server.Secret, error) {

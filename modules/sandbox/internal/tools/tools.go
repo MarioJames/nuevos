@@ -33,9 +33,12 @@ const (
 )
 
 const where = "Files that the person sent are in /work. Files of plugins are in " + module.PluginRoot + ". " +
-	"There is no internet and no internal network access. python3 is available, with openpyxl, " +
-	"python-docx, pypdf and Pillow. Files for the person must be made with the export tool; " +
-	"files left in the sandbox are not shown to them."
+	"There is no internet and no internal network access, so nothing can be installed. " +
+	"Installed: python3 with pandas, numpy, scipy, matplotlib (Chinese text renders), openpyxl, " +
+	"xlsxwriter, python-docx, python-pptx, pypdf, pdfplumber, reportlab, Pillow, lxml and pytest; " +
+	"node with pptxgenjs and tsx; LibreOffice (soffice --headless --convert-to pdf), pandoc, " +
+	"poppler-utils (pdftotext, pdftoppm), git, gcc, make, rg, jq. Files for the person must be made " +
+	"with the export tool; files left in the sandbox are not shown to them."
 
 // Toolset runs the tools of one run in that run's own sandbox session. The
 // model may call tools in parallel, but a session takes one command at a

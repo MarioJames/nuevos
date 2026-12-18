@@ -479,3 +479,76 @@ data: {"type":"message_stop"}
 		t.Errorf("Replay blocks = %+v, want redacted_thinking preserved", replayBlocks)
 	}
 }
+
+func TestBuildEffortAndThinking(t *testing.T) {
+	protocol := anthropic.Messages{}
+	history := []llm.Encoded{protocol.Encode(llm.Message{Role: "user", Content: "hi"})}
+	tests := []struct {
+		name         string
+		effort       string
+		thinking     string
+		wantThinking string
+		wantEffort   string
+	}{
+		{name: "empty"},
+		{name: "adaptive and high", effort: "high", thinking: "adaptive", wantThinking: "adaptive", wantEffort: "high"},
+		{name: "off", thinking: "off", wantThinking: "disabled"},
+		{name: "low only", effort: "low", wantEffort: "low"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := protocol.Build(
+				llm.Model{Name: "claude-test", Effort: tc.effort, Thinking: tc.thinking},
+				llm.Request{Messages: history})
+			raw := bytes.Join(req.Body, nil)
+			if !json.Valid(raw) {
+				t.Fatalf("body is not valid JSON: %s", raw)
+			}
+			var body map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &body); err != nil {
+				t.Fatalf("decode body %s: %v", raw, err)
+			}
+			if _, ok := body["budget_tokens"]; ok {
+				t.Errorf("budget_tokens must not be sent: %s", raw)
+			}
+			thinkingRaw, hasThinking := body["thinking"]
+			if tc.wantThinking == "" {
+				if hasThinking {
+					t.Errorf("thinking = %s, want absent", thinkingRaw)
+				}
+			} else {
+				if !hasThinking {
+					t.Fatalf("thinking absent, want type %q: %s", tc.wantThinking, raw)
+				}
+				var thinking struct {
+					Type string `json:"type"`
+				}
+				if err := json.Unmarshal(thinkingRaw, &thinking); err != nil {
+					t.Fatalf("decode thinking %s: %v", thinkingRaw, err)
+				}
+				if thinking.Type != tc.wantThinking {
+					t.Errorf("thinking type = %q, want %q", thinking.Type, tc.wantThinking)
+				}
+			}
+			effortRaw, hasEffort := body["output_config"]
+			if tc.wantEffort == "" {
+				if hasEffort {
+					t.Errorf("output_config = %s, want absent", effortRaw)
+				}
+			} else {
+				if !hasEffort {
+					t.Fatalf("output_config absent, want effort %q: %s", tc.wantEffort, raw)
+				}
+				var outputConfig struct {
+					Effort string `json:"effort"`
+				}
+				if err := json.Unmarshal(effortRaw, &outputConfig); err != nil {
+					t.Fatalf("decode output_config %s: %v", effortRaw, err)
+				}
+				if outputConfig.Effort != tc.wantEffort {
+					t.Errorf("effort = %q, want %q", outputConfig.Effort, tc.wantEffort)
+				}
+			}
+		})
+	}
+}

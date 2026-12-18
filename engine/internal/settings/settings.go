@@ -40,6 +40,8 @@ func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) 
 			ContextWindow   int64  `json:"context_window"`
 			MaxOutputTokens int64  `json:"max_output_tokens"`
 			Images          bool   `json:"images"`
+			Effort          string `json:"effort"`
+			Thinking        string `json:"thinking"`
 		} `json:"models"`
 	}
 	if err := config.Read(section, &file); err != nil {
@@ -64,6 +66,19 @@ func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) 
 		if m.ContextWindow < 0 || m.MaxOutputTokens < 0 {
 			check(where, errors.New("context_window and max_output_tokens must not be negative"))
 		}
+		switch m.Effort {
+		case "", "minimal", "low", "medium", "high", "xhigh", "max":
+		default:
+			check(where, fmt.Errorf("unknown effort %q", m.Effort))
+		}
+		switch m.Thinking {
+		case "", "adaptive", "off":
+		default:
+			check(where, fmt.Errorf("unknown thinking %q", m.Thinking))
+		}
+		if m.Thinking != "" && m.Protocol != "anthropic" {
+			check(where, errors.New("thinking is only for the anthropic protocol"))
+		}
 		key, err := config.Secret(ctx, secrets, m.APIKeySecret)
 		check(where, err)
 		check(where, config.HTTPURL(m.BaseURL))
@@ -73,6 +88,7 @@ func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) 
 		out.Models[name] = llm.Model{
 			Protocol: protocol, BaseURL: m.BaseURL, APIKey: key, Name: m.Model,
 			ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxOutputTokens, Images: m.Images,
+			Effort: m.Effort, Thinking: m.Thinking,
 		}
 	}
 	if out.Default = file.DefaultModel; out.Default == "" && len(out.Models) > 0 {

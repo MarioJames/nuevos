@@ -127,6 +127,9 @@ func (Responses) Build(m llm.Model, r llm.Request) llm.HTTPRequest {
 	parts := make([][]byte, 0, 2*len(r.Messages)+16)
 	parts = append(parts, []byte(`{"model":`), llm.MustJSON(m.Name),
 		[]byte(`,"stream":true,"store":false,"include":["reasoning.encrypted_content"]`))
+	if m.Effort != "" {
+		parts = append(parts, []byte(`,"reasoning":{"effort":`), llm.MustJSON(m.Effort), []byte{'}'})
+	}
 	if r.System != "" {
 		parts = append(parts, []byte(`,"instructions":`), llm.MustJSON(r.System))
 	}

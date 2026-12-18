@@ -332,6 +332,48 @@ func TestEncodeEmptyAssistant(t *testing.T) {
 	}
 }
 
+func TestBuildEffort(t *testing.T) {
+	history := []llm.Encoded{proto.Encode(llm.Message{Role: "user", Content: "hi"})}
+	tests := []struct {
+		name       string
+		effort     string
+		wantEffort string
+	}{
+		{name: "empty"},
+		{name: "low", effort: "low", wantEffort: "low"},
+		{name: "high", effort: "high", wantEffort: "high"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out := proto.Build(llm.Model{Name: "gpt", Effort: tc.effort}, llm.Request{Messages: history})
+			raw := join(out.Body)
+			var body map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &body); err != nil {
+				t.Fatalf("decode body %s: %v", raw, err)
+			}
+			reasoningRaw, hasReasoning := body["reasoning"]
+			if tc.wantEffort == "" {
+				if hasReasoning {
+					t.Errorf("reasoning = %s, want absent", reasoningRaw)
+				}
+				return
+			}
+			if !hasReasoning {
+				t.Fatalf("reasoning absent, want effort %q: %s", tc.wantEffort, raw)
+			}
+			var reasoning struct {
+				Effort string `json:"effort"`
+			}
+			if err := json.Unmarshal(reasoningRaw, &reasoning); err != nil {
+				t.Fatalf("decode reasoning %s: %v", reasoningRaw, err)
+			}
+			if reasoning.Effort != tc.wantEffort {
+				t.Errorf("effort = %q, want %q", reasoning.Effort, tc.wantEffort)
+			}
+		})
+	}
+}
+
 func join(parts [][]byte) []byte {
 	var b []byte
 	for _, p := range parts {

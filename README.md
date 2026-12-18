@@ -199,6 +199,16 @@ only the files of the plugins that the conversation may use. A request may do
 only what both the plugin was allowed and the person may do; `platform.url`
 must be set for plugin tokens (see the settings table above).
 
+## Sandbox
+
+The sandbox image is built from `modules/sandbox/image/Dockerfile`, on
+`coolfan1024/onlyboxes-runtime:default`. The sandbox tool text in
+`modules/sandbox/internal/tools/tools.go` describes what that image contains.
+To use a built image, set `WORKER_TERMINAL_EXEC_DOCKER_IMAGE` in the
+Onlyboxes docker worker's environment to its name, for example
+`nuevos-sandbox:bench` after
+`docker build -t nuevos-sandbox:bench modules/sandbox/image`.
+
 ## Several instances
 
 Run as many instances as you like against one database, behind any load

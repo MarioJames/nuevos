@@ -34,6 +34,10 @@ type Model struct {
 	MaxOutputTokens int64
 	// Images says that the model understands pictures.
 	Images bool
+	// Effort says how hard the model should think. "" sends nothing.
+	Effort string
+	// Thinking controls thinking. "" sends nothing; only the Anthropic protocol reads it.
+	Thinking string
 }
 
 type Tool struct {

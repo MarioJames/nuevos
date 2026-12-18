@@ -23,7 +23,9 @@
         "api_key_secret": "anthropic",
         "context_window": 200000,
         "max_output_tokens": 64000,
-        "images": true
+        "images": true,
+        "thinking": "adaptive",
+        "effort": "high"
       },
       "local-qwen": {
         "protocol": "openai-chat",

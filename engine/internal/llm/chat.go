@@ -82,6 +82,9 @@ func (Chat) Build(m Model, r Request) HTTPRequest {
 		parts = append(parts, MustJSON(wireMessage{Role: "system", Content: r.System}), []byte{','})
 	}
 	parts = append(JoinBodies(parts, r.Messages), []byte{']'})
+	if m.Effort != "" {
+		parts = append(parts, []byte(`,"reasoning_effort":`), MustJSON(m.Effort))
+	}
 	if r.Tools != nil {
 		parts = append(parts, []byte(`,"tools":`), r.Tools)
 		if r.NoTools {

@@ -130,6 +130,14 @@ func (Messages) Build(m llm.Model, r llm.Request) llm.HTTPRequest {
 	parts = append(parts, []byte(`{"model":`), llm.MustJSON(m.Name),
 		[]byte(`,"max_tokens":`), []byte(strconv.FormatInt(maxTokens, 10)),
 		[]byte(`,"stream":true`))
+	if m.Thinking == "adaptive" {
+		parts = append(parts, []byte(`,"thinking":{"type":"adaptive"}`))
+	} else if m.Thinking == "off" {
+		parts = append(parts, []byte(`,"thinking":{"type":"disabled"}`))
+	}
+	if m.Effort != "" {
+		parts = append(parts, []byte(`,"output_config":{"effort":`), llm.MustJSON(m.Effort), []byte{'}'})
+	}
 	if r.System != "" {
 		eph := cacheControl{Type: "ephemeral"}
 		parts = append(parts, []byte(`,"system":[`), llm.MustJSON(textBlock{
