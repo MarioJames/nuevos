@@ -41,6 +41,7 @@ func Open(ctx context.Context, d module.Deps) (module.Parts, error) {
 	f := &files.Service{DB: d.DB, Embed: client, Enqueue: d.Enqueue, Signal: d.Signal}
 	f.Routes(d.API)
 	return module.Parts{
+		Close: f.Close,
 		Tools: &tools.Toolset{Index: index.New(d.DB), Embed: client},
 		Work: map[string]module.Work{
 			"embed": {Run: f.Process, GaveUp: f.GaveUp, Timeout: 8 * time.Minute, Attempts: 5},

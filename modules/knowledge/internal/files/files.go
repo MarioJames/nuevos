@@ -36,6 +36,11 @@ type Service struct {
 	Signal  func(ctx context.Context, tx pgx.Tx, tenant, subject string) error
 }
 
+// Close releases the PDF pool started for conversions.
+func (s *Service) Close() {
+	closePDFPool()
+}
+
 type version struct {
 	ID      string `json:"id"`
 	Version int64  `json:"version"`
@@ -144,7 +149,23 @@ func (s *Service) Process(ctx context.Context, t module.Task) (module.Save, erro
 	if err != nil {
 		return nil, err
 	}
-	texts := splitFor(media, string(content))
+	text, markdown, err := convert(ctx, media, doc.Title, content)
+	if err != nil {
+		var failed *convertError
+		if !errors.As(err, &failed) {
+			return nil, err
+		}
+		return func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `UPDATE knowledge.files SET status = 'failed', error = $4, updated_at = now() WHERE tenant = $1 AND id = $2 AND version = $3`, t.Tenant, v.ID, v.Version, failed.code)
+			return err
+		}, nil
+	}
+	var texts []string
+	if markdown {
+		texts = split(text)
+	} else {
+		texts = splitPlain(text)
+	}
 	chunks := make([]index.Chunk, len(texts))
 	if len(texts) > 0 {
 		vectors, err := s.Embed.Embed(ctx, texts)

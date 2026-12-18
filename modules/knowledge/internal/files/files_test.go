@@ -330,6 +330,42 @@ func TestFilesUploadReady(t *testing.T) {
 	}
 }
 
+func TestFilesDocumentConversion(t *testing.T) {
+	base, svc := startService(t, newFakeEmbed(false))
+	tenant := "t-convert"
+
+	pdf := makePDF(t, "Uploaded PDF has enough readable text to be embedded and found again.")
+	code, _, raw := putFile(t, base, tenant, "doc-pdf", "application/pdf", pdf)
+	if code != http.StatusAccepted {
+		t.Fatalf("PDF PUT: got %d, want 202: %s", code, raw)
+	}
+	ready := waitForFile(t, base, tenant, "doc-pdf", 30*time.Second, func(f testFile) bool {
+		return f.Status == "ready"
+	})
+	if ready.Error != nil {
+		t.Errorf("ready PDF carries error %q", *ready.Error)
+	}
+	if text := chunkText(t, svc, tenant, "doc-pdf"); !strings.Contains(text, "Uploaded PDF has enough readable text") {
+		t.Errorf("PDF chunk text missing extracted text: %q", text)
+	}
+
+	code, _, raw = putFile(t, base, tenant, "doc-legacy", "application/msword", []byte("legacy binary"))
+	if code != http.StatusAccepted {
+		t.Fatalf("legacy PUT: got %d, want 202: %s", code, raw)
+	}
+	waitForFile(t, base, tenant, "doc-legacy", 30*time.Second, func(f testFile) bool {
+		return f.Status == "failed" && f.Error != nil && *f.Error == "unsupported_type"
+	})
+
+	code, _, raw = putFile(t, base, tenant, "doc-broken", mediaDOCX, []byte("not a zip"))
+	if code != http.StatusAccepted {
+		t.Fatalf("broken DOCX PUT: got %d, want 202: %s", code, raw)
+	}
+	waitForFile(t, base, tenant, "doc-broken", 30*time.Second, func(f testFile) bool {
+		return f.Status == "failed" && f.Error != nil && *f.Error == "unreadable"
+	})
+}
+
 func TestFilesReplaceDuringProcessing(t *testing.T) {
 	emb := newFakeEmbed(true)
 	base, svc := startService(t, emb)
@@ -500,14 +536,25 @@ func TestFilesErrors(t *testing.T) {
 		t.Errorf("other tenant error code = %q, want not_found", got)
 	}
 
+	// A type that is not ours counts as octet-stream: the name decides, and a
+	// name we cannot read either fails the file with unsupported_type.
 	code, raw = doReq(t, http.MethodPut, putURL(base, "bad-type", "docs", "Bad"),
 		tenant, "application/json", []byte(`{"not":"text"}`))
-	if code != http.StatusUnsupportedMediaType {
-		t.Fatalf("unsupported type: got %d, want 415: %s", code, raw)
+	if code != http.StatusAccepted {
+		t.Fatalf("unknown type: got %d, want 202: %s", code, raw)
 	}
-	if got := errorCode(t, raw); got != "unsupported_type" {
-		t.Errorf("unsupported type error code = %q, want unsupported_type", got)
+	waitForFile(t, base, tenant, "bad-type", 30*time.Second, func(f testFile) bool {
+		return f.Status == "failed" && f.Error != nil && *f.Error == "unsupported_type"
+	})
+	// WPS registers its own types for Office files; the name still decides.
+	code, raw = doReq(t, http.MethodPut, putURL(base, "wps-docx", "docs", "report.docx"),
+		tenant, "application/wps-office.docx", makeDOCX(t))
+	if code != http.StatusAccepted {
+		t.Fatalf("WPS type: got %d, want 202: %s", code, raw)
 	}
+	waitForFile(t, base, tenant, "wps-docx", 30*time.Second, func(f testFile) bool {
+		return f.Status == "ready"
+	})
 
 	code, raw = doReq(t, http.MethodPut, putURL(base, "bad-charset", "docs", "Bad"),
 		tenant, "text/plain; charset=iso-8859-1", []byte("text"))

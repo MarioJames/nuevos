@@ -1,10 +1,13 @@
 import { Flexbox, Text } from '@lobehub/ui';
-import { Action, api, call, ListPage, UploadAction, text, useCan, useSignal, useT } from '@nuevos/ui';
+import { Action, api, call, ListPage, type Schemas, UploadAction, text, useCan, useSignal, useT } from '@nuevos/ui';
 import { Trash2 } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router';
 import useSWR from 'swr';
 
 import { CollectionDialog, type Collection } from './Collections';
+
+const failureKey = (code?: string): 'error.no_text' | 'error.unsupported_type' | 'error.unreadable' | 'error.generic' =>
+  code === 'no_text' || code === 'unsupported_type' || code === 'unreadable' ? `error.${code}` : 'error.generic';
 
 export default function Files() {
   const t = useT('knowledge');
@@ -24,7 +27,7 @@ export default function Files() {
       api.PUT('/v1/knowledge/files/{id}', {
         body: file as unknown as string,
         bodySerializer: (b) => b,
-        headers: { 'Content-Type': file.name.endsWith('.md') ? 'text/markdown' : 'text/plain' },
+        headers: { 'Content-Type': /\.(md|markdown)$/i.test(file.name) ? 'text/markdown' : file.type || 'application/octet-stream' },
         params: { path: { id: crypto.randomUUID() }, query: { collection, title: file.name } },
       }),
     );
@@ -58,7 +61,7 @@ export default function Files() {
               </>
             )}
             {current && canChangeCollection && (
-              <UploadAction accept=".txt,.md" do={upload} label={t('upload')} needs="knowledge:write" onDone={reload} success={t('uploaded')} />
+              <UploadAction accept=".txt,.md,.markdown,.pdf,.docx,.xlsx,.pptx,.doc,.xls,.ppt" do={upload} label={t('upload')} needs="knowledge:write" onDone={reload} success={t('uploaded')} />
             )}
           </Flexbox>
         )}
@@ -72,7 +75,18 @@ export default function Files() {
               processing: { status: 'Processing', text: t('processing') },
               ready: { status: 'Success', text: t('ready') },
             },
-            width: 140,
+            render: (dom, f: Schemas['FilesFile']) =>
+              f.status === 'failed' ? (
+                <Flexbox gap={2}>
+                  {dom}
+                  <Text style={{ whiteSpace: 'normal' }} type="secondary">
+                    {t(failureKey(f.error))}
+                  </Text>
+                </Flexbox>
+              ) : (
+                dom
+              ),
+            width: 240,
           },
           { dataIndex: 'updated_at', title: t('updated'), valueType: 'dateTime', width: 200 },
         ]}

@@ -27,16 +27,28 @@ type upload struct {
 
 // Resolve checks what the tags cannot express.
 func (u *upload) Resolve(huma.Context) []error {
+	// Browsers report what the machine's office suite registered (WPS says
+	// application/wps-office.docx), so a type that is not one of ours, or none,
+	// counts as octet-stream and the file name decides. A name we cannot read
+	// either is stored and fails with unsupported_type, which the page explains.
 	media, params, err := mime.ParseMediaType(u.ContentType)
-	charset := strings.ToLower(params["charset"])
-	if err != nil || media != "text/plain" && media != "text/markdown" || charset != "" && charset != "utf-8" && charset != "utf8" {
-		return []error{server.Fail(415, "unsupported_type", "Content-Type must be text/plain or text/markdown in UTF-8")}
+	if err != nil || !uploadMediaAllowed(media) {
+		media, params = mediaOctet, nil
+	}
+	media = resolveMediaType(media, u.Title)
+	if isTextMedia(media) {
+		if charset := strings.ToLower(params["charset"]); charset != "" && charset != "utf-8" && charset != "utf8" {
+			return []error{server.Fail(415, "unsupported_type", "text files must be UTF-8")}
+		}
 	}
 	u.media = media
-	for _, b := range [][]byte{[]byte(u.ID), []byte(u.Collection), []byte(u.Title), u.RawBody} {
+	for _, b := range [][]byte{[]byte(u.ID), []byte(u.Collection), []byte(u.Title)} {
 		if !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {
 			return []error{server.Invalid("text must be valid UTF-8 without NUL characters")}
 		}
+	}
+	if isTextMedia(media) && (!utf8.Valid(u.RawBody) || bytes.IndexByte(u.RawBody, 0) >= 0) {
+		return []error{server.Invalid("text must be valid UTF-8 without NUL characters")}
 	}
 	return nil
 }
