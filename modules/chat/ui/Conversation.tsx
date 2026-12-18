@@ -241,12 +241,14 @@ function AskDone({ step }: { step: Step }) {
 
 function ApprovalCard({ onDecide, step, t }: { onDecide: (approved: boolean) => Promise<void>; step: Step; t: T }) {
   const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState<boolean | undefined>(undefined);
   // Everything it will be called with, so that nobody agrees to something unseen.
   const args = pretty(step.arguments || '{}');
   const decide = async (approved: boolean) => {
     setBusy(true);
     try {
       await onDecide(approved);
+      setSent(approved);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : t('load.failed'));
     } finally {
@@ -265,14 +267,20 @@ function ApprovalCard({ onDecide, step, t }: { onDecide: (approved: boolean) => 
         </Flexbox>
       </Flexbox>
       {args !== '{}' && <pre className={styles.code}>{args}</pre>}
-      <Flexbox gap={8} horizontal justify="flex-end">
-        <Button disabled={busy} onClick={() => void decide(false)}>
-          {t('approval.no')}
-        </Button>
-        <Button disabled={busy} icon={Check} loading={busy} onClick={() => void decide(true)} type="primary">
-          {t('approval.yes')}
-        </Button>
-      </Flexbox>
+      {sent !== undefined ? (
+        <Flexbox horizontal justify="flex-end">
+          <Text type="secondary">{sent ? t('approval.sent.yes') : t('approval.sent.no')}</Text>
+        </Flexbox>
+      ) : (
+        <Flexbox gap={8} horizontal justify="flex-end">
+          <Button disabled={busy} onClick={() => void decide(false)}>
+            {t('approval.no')}
+          </Button>
+          <Button disabled={busy} icon={Check} loading={busy} onClick={() => void decide(true)} type="primary">
+            {t('approval.yes')}
+          </Button>
+        </Flexbox>
+      )}
     </Flexbox>
   );
 }
@@ -342,6 +350,7 @@ export default function Conversation() {
   const status = folded.status || conv.data?.status || '';
   const settled = isSettled(status);
   const waiting = status === 'waiting';
+  const composerBlocked = waiting && (folded.pendingAsk !== undefined || folded.pendingApprovals.length === 0);
   const pending = queued.filter((q) => !folded.items.some((i) => i.kind === 'user' && (i.message.seq ?? 0) > q.after && i.message.content === q.content));
   const failure = (e: unknown) => void toast.error(e instanceof Error ? e.message : t('load.failed'));
 
@@ -680,7 +689,7 @@ export default function Conversation() {
           <Text type="secondary">{t('agent.gone.note')}</Text>
         ) : (
           <Composer
-            blocked={waiting}
+            blocked={composerBlocked}
             changes={agentChanges(agent, options.data?.toolsets)}
             files={editing?.files}
             onSend={onSend}
@@ -688,7 +697,7 @@ export default function Conversation() {
               if (runId) await send<unknown>('POST', `/v1/runs/${runId}/cancel`);
             }}
             onText={setText}
-            placeholder={t(waiting ? 'waiting.placeholder' : 'continue.placeholder')}
+            placeholder={t(waiting ? (composerBlocked ? 'waiting.placeholder' : 'approval.placeholder') : 'continue.placeholder')}
             rows={1}
             running={status === 'running' || waiting}
             settings={run.data && { approve: run.data.approve ?? '', model: run.data.model }}

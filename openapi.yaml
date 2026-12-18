@@ -78,7 +78,8 @@ paths:
         asks the person, whose answer is sent as the result of the call.
         `approve_tools` lists server tools that need a decision by the caller
         before every call; `approve: changes` means every tool that changes
-        something.
+        something. When other calls in the same answer run without approval,
+        a call that needs approval is deferred and does not hold them up.
 
         With `stream: false` the 201 response is JSON with a `Location` header.
         With `stream: true` the 201 response is a `text/event-stream` that
@@ -316,6 +317,16 @@ paths:
         - `tool` — stored tool result: `{"content":"...","tool_call_id":"..."}`.
         - `approval` — stored decision about a server tool call:
           `{"call_id":"...","approved":true}`.
+        - `deferred` — stored deferred call that needs approval while other
+          calls run: `{"call_id":"...","name":"...","arguments":"..."}`; the
+          call has not run, and the model gets a waiting result for it and
+          continues.
+        - `notice` — stored outcome of a deferred call:
+          `{"call_id":"...","name":"...","arguments":"...","outcome":"...","content":"..."}`;
+          `outcome` is `approved` when the tool ran and `content` is its
+          result, `declined` when it did not run, or `stopped` when the run
+          was cancelled or failed before a decision, and a stored `approval`
+          event comes before the notice of a decision.
         - `later` — stored marker that a server tool call returns its result
           through `POST /v1/runs/{id}/input`: `{"call_id":"..."}`.
         - `compact` — stored context compaction step: `summary`, `messages`,
@@ -424,10 +435,15 @@ paths:
       summary: Send tool results, approvals or a follow-up message to a run
       description: |
         Supplies what the run is waiting for, or adds a message. While the run
-        is `running` it accepts only a message, which the model sees before its
-        next step. Returns 409 `conflict` when a result or approval is not
-        awaited, or when a message arrives while the run waits for something
-        else.
+        is `running` it accepts a message, which the model sees before its
+        next step, and approvals for deferred calls. An approval for a
+        deferred call is accepted while the run is `running` or `waiting`
+        and is carried out after the model's current step. A decision on a
+        call that does not wait for one returns 409 `conflict`, and only the
+        first decision on a call counts. A message is accepted while the run
+        waits only for approvals; those calls are then deferred. Returns 409
+        `conflict` when a result or approval is not awaited, or when a
+        message arrives while the run waits for something else.
       parameters:
         - $ref: '#/components/parameters/TenantID'
         - $ref: '#/components/parameters/SubjectID'
@@ -606,8 +622,8 @@ components:
     Conflict:
       description: |
         `conflict`: a tool result or approval is not
-        awaited, or a message arrived while tool results or approvals are
-        missing.
+        awaited or already decided, or a message arrived while tool results
+        or approvals are missing.
       content:
         application/json:
           schema:
@@ -826,7 +842,8 @@ components:
             Server tools that need a decision by the caller before every call,
             named as the model sees them: `<toolset>__<tool>`, such as
             `knowledge__search`.
-            The run waits with `pending_approvals`.
+            Such calls wait in `pending_approvals`, or are deferred while
+            other calls run.
           items:
             type: string
             minLength: 1
@@ -854,9 +871,10 @@ components:
         - cancelled
       description: |
         `waiting` means the model called tools that need the caller: a result
-        in `pending_tool_calls` or a decision in `pending_approvals`. A run that
-        is `completed`, `failed` or `cancelled` is idle and accepts a new
-        message.
+        in `pending_tool_calls` or a decision in `pending_approvals`. `waiting`
+        also means the model finished its answer but deferred calls still
+        wait for decisions. A run that is `completed`, `failed` or
+        `cancelled` is idle and accepts a new message.
     RunRef:
       type: object
       additionalProperties: false
@@ -959,7 +977,9 @@ components:
             $ref: '#/components/schemas/ToolCall'
         pending_approvals:
           type: array
-          description: Server tool calls that need a decision while the run is `waiting`.
+          description: |
+            Server tool calls that need a decision while the run is `waiting`.
+            It also lists undecided deferred calls while the run is `running`.
           items:
             $ref: '#/components/schemas/ToolCall'
         error:
@@ -987,7 +1007,8 @@ components:
       description: |
         At least one property is required. The run goes on once every open
         call has its result or decision; partial input is stored. A message is
-        rejected while any of them is still missing.
+        rejected while any of them is still missing, except while the run
+        waits only for approvals, when those calls are deferred.
       anyOf:
         - required:
             - message
@@ -1011,7 +1032,12 @@ components:
         approvals:
           type: array
           minItems: 1
-          description: A declined call does not run; the model is told so.
+          description: |
+            Decisions on calls that wait for one, including a deferred call
+            while the run is `running` or `waiting`; only the first decision
+            on a call counts. A declined call does not run. The model learns
+            it from the call's result, or from a `notice` event for a
+            deferred call.
           items:
             type: object
             additionalProperties: false

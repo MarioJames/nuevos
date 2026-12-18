@@ -33,6 +33,7 @@ export interface Step {
   arguments: string;
   ask?: AskQuestion[];
   callId: string;
+  deferred?: boolean;
   files: FileRef[];
   later?: boolean;
   name: string;
@@ -205,9 +206,55 @@ export function fold(events: RawEvent[]): Folded {
         if (step.name === 'runs__plan') plan = planOf(step);
         break;
       }
+      case 'deferred': {
+        const callId = text(data.call_id);
+        let step = findStep(callId);
+        if (!step) {
+          step = { arguments: text(data.arguments), callId, deferred: true, files: [], name: text(data.name), seq: ev.id, state: 'waiting' };
+          ensureAnswer(ev.id).steps.push(step);
+          if (callId) byCall.set(callId, step);
+        } else {
+          if (!step.name && text(data.name)) step.name = text(data.name);
+          if (!step.arguments && text(data.arguments)) step.arguments = text(data.arguments);
+          step.deferred = true;
+          step.state = 'waiting';
+        }
+        break;
+      }
       case 'approval': {
         const step = findStep(text(data.call_id));
-        if (step) step.approval = data.approved === true;
+        if (step) {
+          step.approval = data.approved === true;
+          if (step.deferred && step.approval) step.state = 'working';
+        }
+        break;
+      }
+      case 'notice': {
+        const callId = text(data.call_id);
+        let step = findStep(callId);
+        if (!step) {
+          step = { arguments: text(data.arguments), callId, files: [], name: text(data.name), seq: ev.id, state: 'working' };
+          ensureAnswer(ev.id).steps.push(step);
+          if (callId) byCall.set(callId, step);
+        }
+        const outcome = text(data.outcome);
+        if (outcome === 'approved') {
+          const content = text(data.content);
+          step.result = content;
+          step.state = content.startsWith('Error: ') ? 'failed' : 'done';
+          step.files = filesInResult(content);
+          const a = ensureAnswer();
+          for (const f of step.files) if (!a.files.some((x) => x.id === f.id)) a.files.push(f);
+        } else if (outcome === 'declined') {
+          step.approval = false;
+          step.state = 'failed';
+          step.result = 'Error: the user declined this call, so it did not run.';
+          step.files = [];
+        } else if (outcome === 'stopped') {
+          step.state = 'failed';
+          step.result = 'Error: the run stopped before a decision, so it did not run.';
+          step.files = [];
+        }
         break;
       }
       case 'later': {
@@ -230,7 +277,7 @@ export function fold(events: RawEvent[]): Folded {
         if (status === 'waiting') eachStep((s) => { if (s.state === 'working') s.state = 'waiting'; });
         if (status === 'running')
           eachStep((s) => {
-            if (s.state === 'waiting' && !s.later && s.name !== 'runs__ask') s.state = 'working';
+            if (s.state === 'waiting' && !s.later && s.name !== 'runs__ask' && !(s.deferred && s.approval === undefined)) s.state = 'working';
           });
         if (status === 'failed')
           eachStep((s) => {
@@ -257,7 +304,7 @@ export function fold(events: RawEvent[]): Folded {
 
   const unresolved = (item: Item): Step[] =>
     item.kind === 'answer' ? item.answer.steps.filter((s) => s.result === undefined && s.state === 'waiting') : [];
-  const pendingApprovals = status === 'waiting' ? items.flatMap(unresolved).filter((s) => !s.later && s.name !== 'runs__ask') : [];
+  const pendingApprovals = items.flatMap(unresolved).filter((s) => !s.later && s.name !== 'runs__ask' && s.approval === undefined && (status === 'waiting' || s.deferred));
   const pendingAsk = items.flatMap(unresolved).find((s) => s.name === 'runs__ask');
 
   return { error, items, lastSeq, pendingApprovals, pendingAsk, plan, status };

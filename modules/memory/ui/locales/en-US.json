@@ -20,5 +20,7 @@
   "error.too_long": "A memory can have at most 500 characters. Shorten it before saving.",
   "step.saved": "Remembered: {{text}}",
   "step.forgot": "Forgot a memory",
-  "step.saving": "Remembering what you told it"
+  "step.saving": "Remembering what you told it",
+  "step.save": "Remember: {{text}}",
+  "step.forget": "Forget a memory"
 }

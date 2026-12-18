@@ -11,7 +11,7 @@ const json = (text: string): any => {
 };
 
 /** One line of a conversation: what the assistant remembered or forgot. */
-export default function Step({ arguments: args, result }: { arguments: string; result: string; state: string }) {
+export default function Step({ arguments: args, result, state }: { arguments: string; result: string; state: string }) {
   const t = useT('memory');
   const asked = json(args);
   const done = json(result);
@@ -20,7 +20,20 @@ export default function Step({ arguments: args, result }: { arguments: string; r
   return (
     <Flexbox align="center" gap={8} horizontal style={{ minWidth: 0 }}>
       <Icon icon={Brain} size={16} />
-      <Text ellipsis>{text ? t('step.saved', { text }) : forgot ? t('step.forgot') : t('step.saving')}</Text>
+      {/* Until it is done, a call may still wait for approval or not run at all. */}
+      <Text ellipsis>
+        {state === 'done'
+          ? text
+            ? t('step.saved', { text })
+            : forgot
+              ? t('step.forgot')
+              : t('step.saving')
+          : text
+            ? t('step.save', { text })
+            : forgot
+              ? t('step.forget')
+              : t('step.saving')}
+      </Text>
     </Flexbox>
   );
 }

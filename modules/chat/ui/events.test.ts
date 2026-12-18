@@ -88,6 +88,120 @@ describe('fold', () => {
     expect(stepsOf(events)[0].approval).toBe(false);
   });
 
+  test('a deferred step is in pendingApprovals while the run is running', () => {
+    const events = [
+      user(1),
+      ev(2, 'assistant', {
+        content: '',
+        tool_calls: [
+          { id: 'c1', name: 'sandbox__write', arguments: '{"path":"a.txt"}' },
+          { id: 'c2', name: 'knowledge__search', arguments: '{"query":"price"}' },
+        ],
+      }),
+      ev(3, 'deferred', { arguments: '{"path":"a.txt"}', call_id: 'c1', name: 'sandbox__write' }),
+      ev(4, 'tool', { content: '{"hits":2}', tool_call_id: 'c2' }),
+      ev(5, 'status', { status: 'running' }),
+    ];
+    const f = fold(events);
+    expect(f.status).toBe('running');
+    expect(f.pendingApprovals.map((s) => s.callId)).toEqual(['c1']);
+    expect(stepsOf(events)[0]).toMatchObject({ callId: 'c1', deferred: true, state: 'waiting' });
+    expect(stepsOf(events)[0].result).toBeUndefined();
+  });
+
+  test('an approval while running removes a deferred step from pendingApprovals and sets it working', () => {
+    const events = [
+      user(1),
+      ev(2, 'assistant', { content: '', tool_calls: [{ id: 'c1', name: 'sandbox__write', arguments: '{"path":"a.txt"}' }] }),
+      ev(3, 'deferred', { arguments: '{"path":"a.txt"}', call_id: 'c1', name: 'sandbox__write' }),
+      ev(4, 'status', { status: 'running' }),
+      ev(5, 'approval', { approved: true, call_id: 'c1' }),
+    ];
+    const f = fold(events);
+    expect(f.pendingApprovals).toEqual([]);
+    expect(stepsOf(events)[0]).toMatchObject({ approval: true, deferred: true, state: 'working' });
+  });
+
+  test('an approved notice puts the result on the original step and adds no user item', () => {
+    const content = '{"files":[{"id":"f2","name":"out.xlsx","size":9,"type":"application/vnd.ms-excel"}],"done":true}';
+    const events = [
+      user(1),
+      ev(2, 'assistant', { content: '', tool_calls: [{ id: 'c1', name: 'sandbox__write', arguments: '{"path":"a.txt"}' }] }),
+      ev(3, 'deferred', { arguments: '{"path":"a.txt"}', call_id: 'c1', name: 'sandbox__write' }),
+      ev(4, 'approval', { approved: true, call_id: 'c1' }),
+      ev(5, 'notice', { arguments: '{"path":"a.txt"}', call_id: 'c1', content, name: 'sandbox__write', outcome: 'approved' }),
+    ];
+    const f = fold(events);
+    expect(f.items.map((i) => i.kind)).toEqual(['user', 'answer']);
+    const [step] = stepsOf(events);
+    expect(step).toMatchObject({ callId: 'c1', result: content, state: 'done' });
+    const answer = f.items[1];
+    if (answer.kind !== 'answer') throw new Error('no answer');
+    expect(answer.answer.files.map((x) => x.id)).toEqual(['f2']);
+    const failed = fold([
+      user(1),
+      ev(2, 'assistant', { content: '', tool_calls: [{ id: 'c1', name: 'sandbox__write', arguments: '{}' }] }),
+      ev(3, 'deferred', { arguments: '{}', call_id: 'c1', name: 'sandbox__write' }),
+      ev(4, 'notice', { arguments: '{}', call_id: 'c1', content: 'Error: boom', name: 'sandbox__write', outcome: 'approved' }),
+    ]);
+    expect(failed.items.map((i) => i.kind)).toEqual(['user', 'answer']);
+    expect(failed.items.flatMap((i) => (i.kind === 'answer' ? i.answer.steps : []))[0]).toMatchObject({ result: 'Error: boom', state: 'failed' });
+  });
+
+  test('a declined notice sets approval false and state failed', () => {
+    const events = [
+      user(1),
+      ev(2, 'assistant', { content: '', tool_calls: [{ id: 'c1', name: 'sandbox__write', arguments: '{}' }] }),
+      ev(3, 'deferred', { arguments: '{}', call_id: 'c1', name: 'sandbox__write' }),
+      ev(4, 'notice', { arguments: '{}', call_id: 'c1', content: '', name: 'sandbox__write', outcome: 'declined' }),
+    ];
+    expect(stepsOf(events)[0]).toMatchObject({
+      approval: false,
+      result: 'Error: the user declined this call, so it did not run.',
+      state: 'failed',
+    });
+    expect(fold(events).pendingApprovals).toEqual([]);
+  });
+
+  test('a stopped notice sets state failed', () => {
+    const events = [
+      user(1),
+      ev(2, 'assistant', { content: '', tool_calls: [{ id: 'c1', name: 'sandbox__write', arguments: '{}' }] }),
+      ev(3, 'deferred', { arguments: '{}', call_id: 'c1', name: 'sandbox__write' }),
+      ev(4, 'notice', { arguments: '{}', call_id: 'c1', content: '', name: 'sandbox__write', outcome: 'stopped' }),
+    ];
+    expect(stepsOf(events)[0]).toMatchObject({
+      result: 'Error: the run stopped before a decision, so it did not run.',
+      state: 'failed',
+    });
+  });
+
+  test('calls that all wait in place behave as before', () => {
+    const events = [
+      user(1),
+      ev(2, 'assistant', { content: '', tool_calls: [{ id: 'c1', name: 'sandbox__write', arguments: '{"path":"a.txt"}' }] }),
+      ev(3, 'status', { status: 'waiting' }),
+    ];
+    const f = fold(events);
+    expect(f.status).toBe('waiting');
+    expect(f.pendingApprovals.map((s) => s.callId)).toEqual(['c1']);
+    const [step] = stepsOf(events);
+    expect(step.state).toBe('waiting');
+    expect(step.deferred).toBeUndefined();
+    expect(step.result).toBeUndefined();
+  });
+
+  test('a deferred step stays waiting across a later status running event', () => {
+    const events = [
+      user(1),
+      ev(2, 'assistant', { content: '', tool_calls: [{ id: 'c1', name: 'sandbox__write', arguments: '{}' }] }),
+      ev(3, 'deferred', { arguments: '{}', call_id: 'c1', name: 'sandbox__write' }),
+      ev(4, 'status', { status: 'running' }),
+    ];
+    expect(stepsOf(events)[0]).toMatchObject({ deferred: true, state: 'waiting' });
+    expect(stepsOf(events)[0].approval).toBeUndefined();
+  });
+
   test('runs__ask waits for answers and is not an approval', () => {
     const events = [
       user(1),

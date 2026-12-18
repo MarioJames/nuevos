@@ -45,8 +45,14 @@ func (e *Engine) history(ctx context.Context, cfg Config, from From) ([]draft, e
 				d.Replay = nil
 			}
 			out = append(out, draft{ev.Type, d})
-		case userEvent, toolEvent, compactEvent:
+		case userEvent, toolEvent, compactEvent, noticeEvent:
 			out = append(out, draft{ev.Type, ev.Data})
+		case deferredEvent: // its approval stays with the other run
+			var d deferredData
+			if err := json.Unmarshal(ev.Data, &d); err != nil {
+				return nil, err
+			}
+			out = append(out, toolResult(d.CallID, notHereText))
 		}
 	}
 	return out, nil

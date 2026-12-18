@@ -20,5 +20,7 @@
   "error.too_long": "内容最多 500 个字符，请缩短后再保存。",
   "step.saved": "已记住：{{text}}",
   "step.forgot": "已忘记一条记忆",
-  "step.saving": "正在记住你告诉它的内容"
+  "step.saving": "正在记住你告诉它的内容",
+  "step.save": "记住：{{text}}",
+  "step.forget": "忘记一条记忆"
 }

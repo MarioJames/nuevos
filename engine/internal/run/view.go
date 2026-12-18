@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/MarioJames/nuevos/engine/internal/llm"
@@ -48,10 +49,36 @@ func (e *Engine) View(ctx context.Context, tenant, id string) (View, error) {
 		}
 		v.Output = m.Content
 		if v.Status == Waiting {
-			return v, e.addPending(ctx, &v, &cfg, seq, m.ToolCalls)
+			if err := e.addPending(ctx, &v, &cfg, seq, m.ToolCalls); err != nil {
+				return v, err
+			}
 		}
 	}
+	if v.Status == Running || v.Status == Waiting {
+		return v, e.addDeferred(ctx, &v)
+	}
 	return v, nil
+}
+
+// addDeferred adds the deferred calls that wait for a decision.
+func (e *Engine) addDeferred(ctx context.Context, v *View) error {
+	events, err := e.store.EventsOf(ctx, v.ID, deferredEvent, approvalEvent, noticeEvent)
+	if err != nil {
+		return err
+	}
+	var open []llm.ToolCall
+	for _, ev := range events {
+		var d deferredData // the call ID is all that the others have in common with it
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			return err
+		}
+		open = slices.DeleteFunc(open, func(c llm.ToolCall) bool { return c.ID == d.CallID })
+		if ev.Type == deferredEvent {
+			open = append(open, llm.ToolCall{ID: d.CallID, Name: d.Name, Arguments: d.Arguments})
+		}
+	}
+	v.PendingApprovals = append(v.PendingApprovals, open...)
+	return nil
 }
 
 func (e *Engine) last(ctx context.Context, id, typ string, v any) (int64, error) {

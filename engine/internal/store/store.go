@@ -126,6 +126,11 @@ type Change struct {
 	Usage     Usage
 	Taken     []int64  // messages from the inbox that are among the events
 	Files     []string // files that the events mention
+	// Enqueue adds this to the inbox, for the loop to take at its next step.
+	Enqueue json.RawMessage
+	// Drain refuses with ErrQueued while the inbox has more than Taken, also
+	// for a run that keeps working or waits.
+	Drain bool
 	// Tell is set when the status is a new one.
 	Tell   *module.RunStatus
 	Tenant string
@@ -165,17 +170,18 @@ func write(ctx context.Context, db querier, c Change) (queued int, err error) {
 			lease_owner = nullif($6::text, ''),
 			lease_until = CASE WHEN $6::text <> '' THEN now() + $7::interval END,
 			cancel_requested = cancel_requested AND $6::text <> '',
-			queued = queued - cardinality($14::bigint[]),
+			queued = queued - cardinality($14::bigint[]) + ($15::json IS NOT NULL)::int,
 			input_tokens = input_tokens + $8, cached_tokens = cached_tokens + $9, output_tokens = output_tokens + $10
 		WHERE id = $1 AND last_seq = $2 AND coalesce(lease_owner, '') = $3
-			AND ($4 IN ('running', 'waiting') OR queued = cardinality($14::bigint[]))
+			AND (($4 IN ('running', 'waiting') AND NOT $16::bool) OR queued = cardinality($14::bigint[]))
 		RETURNING id, queued),
 	taken AS (DELETE FROM runs.inbox i USING r WHERE i.run_id = r.id AND i.id = ANY($14)),
+	enqueued AS (INSERT INTO runs.inbox (run_id, data) SELECT r.id, $15 FROM r WHERE $15::json IS NOT NULL),
 	added AS (INSERT INTO runs.events (run_id, seq, type, data)
 		SELECT r.id, e.* FROM r, unnest($11::bigint[], $12::text[], $13::json[]) e)
 	SELECT queued FROM r`,
 		c.RunID, c.Seq, c.Owner, c.Status, c.Seq+int64(len(c.Events)), c.NextOwner, Lease,
-		c.Usage.InputTokens, c.Usage.CachedTokens, c.Usage.OutputTokens, seqs, types, data, append([]int64{}, c.Taken...)).Scan(&queued)
+		c.Usage.InputTokens, c.Usage.CachedTokens, c.Usage.OutputTokens, seqs, types, data, append([]int64{}, c.Taken...), nullJSON(c.Enqueue), c.Drain).Scan(&queued)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return queued, err
 	}
@@ -190,6 +196,14 @@ func write(ctx context.Context, db querier, c Change) (queued int, err error) {
 	return 0, ErrConflict
 }
 
+func nullJSON(b json.RawMessage) *string {
+	if b == nil {
+		return nil
+	}
+	v := string(b)
+	return &v
+}
+
 func link(ctx context.Context, tx pgx.Tx, runID string, files []string) error {
 	if len(files) == 0 {
 		return nil
@@ -198,13 +212,51 @@ func link(ctx context.Context, tx pgx.Tx, runID string, files []string) error {
 	return err
 }
 
-// Queue keeps a message for a run that is working. It reports false when the
-// run is not.
-func (s *Store) Queue(ctx context.Context, tenant, runID string, data json.RawMessage, files []string) (lastSeq int64, ok bool, err error) {
-	err = s.pool.QueryRow(ctx, `WITH r AS (UPDATE runs.runs SET queued = queued + 1 WHERE id = $1 AND tenant = $2 AND status = 'running' RETURNING id, last_seq),
-	added AS (INSERT INTO runs.inbox (run_id, data) SELECT id, $3 FROM r),
-	linked AS (INSERT INTO runs.run_files SELECT r.id, f.id FROM r, runs.files f WHERE f.id = ANY($4) ON CONFLICT DO NOTHING)
-	SELECT last_seq FROM r`, runID, tenant, data, files).Scan(&lastSeq)
+// ErrNotOpen means that a decision names a call that does not wait for one.
+var ErrNotOpen = errors.New("the call does not wait for a decision")
+
+// Queue keeps a message, or decisions on deferred calls, for a run that is
+// working. It reports false when the run is not.
+func (s *Store) Queue(ctx context.Context, tenant, runID string, data json.RawMessage, files, calls []string) (lastSeq int64, ok bool, err error) {
+	if len(calls) == 0 {
+		err = s.pool.QueryRow(ctx, `WITH r AS (UPDATE runs.runs SET queued = queued + 1 WHERE id = $1 AND tenant = $2 AND status = 'running' RETURNING id, last_seq),
+		added AS (INSERT INTO runs.inbox (run_id, data) SELECT id, $3 FROM r),
+		linked AS (INSERT INTO runs.run_files SELECT r.id, f.id FROM r, runs.files f WHERE f.id = ANY($4) ON CONFLICT DO NOTHING)
+		SELECT last_seq FROM r`, runID, tenant, data, files).Scan(&lastSeq)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, false, nil
+		}
+		return lastSeq, err == nil, err
+	}
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// The lock puts decisions on the same run in order, so only the first one counts.
+		err := tx.QueryRow(ctx, `SELECT last_seq FROM runs.runs WHERE id = $1 AND tenant = $2 AND status = 'running' FOR UPDATE`,
+			runID, tenant).Scan(&lastSeq)
+		if err != nil {
+			return err
+		}
+		var closed int
+		// A call waits for a decision from its deferral on, until a decision or notice follows.
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM unnest($2::text[]) c
+			LEFT JOIN LATERAL (SELECT max(seq) AS at FROM runs.events
+				WHERE run_id = $1 AND type = 'deferred' AND data->>'call_id' = c) d ON true
+			WHERE d.at IS NULL
+				OR EXISTS (SELECT FROM runs.events WHERE run_id = $1 AND seq > d.at AND type IN ('approval', 'notice') AND data->>'call_id' = c)
+				OR EXISTS (SELECT FROM runs.inbox i, json_array_elements(coalesce(i.data->'approvals', '[]'::json)) a
+					WHERE i.run_id = $1 AND a->>'call_id' = c)`, runID, calls).Scan(&closed); err != nil {
+			return err
+		}
+		if closed > 0 {
+			return ErrNotOpen
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO runs.inbox (run_id, data) VALUES ($1, $2)`, runID, data); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE runs.runs SET queued = queued + 1 WHERE id = $1`, runID); err != nil {
+			return err
+		}
+		return link(ctx, tx, runID, files)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -313,6 +365,15 @@ func (s *Store) Run(ctx context.Context, tenant, id string) (Run, error) {
 func (s *Store) Events(ctx context.Context, runID string, after int64) ([]Event, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT seq, type, data FROM runs.events WHERE run_id = $1 AND seq > $2 ORDER BY seq`, runID, after)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Event])
+}
+
+// EventsOf returns the events of some types, oldest first.
+func (s *Store) EventsOf(ctx context.Context, runID string, types ...string) ([]Event, error) {
+	rows, err := s.pool.Query(ctx, `SELECT seq, type, data FROM runs.events WHERE run_id = $1 AND type = ANY($2) ORDER BY seq`, runID, types)
 	if err != nil {
 		return nil, err
 	}

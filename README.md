@@ -70,9 +70,12 @@ Tools of module toolsets are requested under `toolsets`: the `knowledge` toolset
 takes `{"collections":["docs"]}`, or `{}` for everything, and offers `knowledge__search` and
 `knowledge__read` (see `modules/knowledge/internal/tools`). Tools
 are named `<name>__<tool>` as the model sees them. List tools that a
-person must decide on in `approve_tools`; the run waits with
-`pending_approvals` until `input` receives
-`{"approvals":[{"call_id":"...","approved":true}]}`.
+person must decide on in `approve_tools`. A call that needs approval does
+not hold up the other calls in the same answer: it gets a waiting result
+and the model continues. The decision is sent later with `input` as
+`{"approvals":[{"call_id":"...","approved":true}]}` and reaches the model
+as a `notice`. When an answer has only calls that need approval, the run
+waits in place with `pending_approvals`, as before.
 
 A message sent to `input` while the run works is kept and reaches the model
 before its next step. `"from":{"run":"...","after":7}` begins a new run with the

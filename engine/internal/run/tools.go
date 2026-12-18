@@ -54,9 +54,43 @@ func (e *Engine) ServerTools(ctx context.Context, who *server.Rights, grants map
 	return out, brief, nil
 }
 
-// runServerTools executes the open calls that belong to this server and stores
-// each result as it arrives, so that a crash loses as few as possible.
+// runServerTools executes the calls that belong to this server and stores each
+// result as it arrives, so that a crash loses as few as possible. Decisions on
+// deferred calls are carried out once every call of the last answer has its
+// result, because a notice must not come between a call and its result.
 func (e *Engine) runServerTools(ctx context.Context, s *session, resumed bool) error {
+	if err := e.runPending(ctx, s, resumed); err != nil {
+		return err
+	}
+	if len(s.pending) > 0 || len(s.choices) == 0 {
+		return nil
+	}
+	var drafts []draft
+	var calls []llm.ToolCall
+	for _, c := range s.open {
+		approved, ok := s.choices[c.ID]
+		switch {
+		case !ok:
+		case !approved:
+			drafts = append(drafts, notice(c, declinedOutcome, ""))
+		case resumed && !s.cfg.serverTool(c.Name).Repeatable:
+			drafts = append(drafts, notice(c, approvedOutcome, unknownOutcome))
+		default:
+			calls = append(calls, c)
+		}
+	}
+	if len(drafts) > 0 {
+		if err := e.advance(ctx, s, step{drafts: drafts, status: Running}); err != nil {
+			return err
+		}
+	}
+	return e.runCalls(ctx, s, calls, true)
+}
+
+const unknownOutcome = "Error: the server restarted while this call was running, so its " +
+	"outcome is unknown. It may have taken effect. Check before you repeat it."
+
+func (e *Engine) runPending(ctx context.Context, s *session, resumed bool) error {
 	var unknown []draft
 	var calls []llm.ToolCall
 	for _, c := range s.pending {
@@ -64,8 +98,7 @@ func (e *Engine) runServerTools(ctx context.Context, s *session, resumed bool) e
 		switch {
 		case s.later[c.ID], s.cfg.need(c) != nothing && !s.allowed[c.ID]: // waits for the caller
 		case resumed && !t.Repeatable:
-			unknown = append(unknown, toolResult(c.ID, "Error: the server restarted while this call was running, so its "+
-				"outcome is unknown. It may have taken effect. Check before you repeat it."))
+			unknown = append(unknown, toolResult(c.ID, unknownOutcome))
 		default:
 			calls = append(calls, c)
 		}
@@ -75,13 +108,19 @@ func (e *Engine) runServerTools(ctx context.Context, s *session, resumed bool) e
 			return err
 		}
 	}
+	return e.runCalls(ctx, s, calls, false)
+}
+
+// runCalls executes calls in parallel and stores each result. The results of
+// deferred calls become notices.
+func (e *Engine) runCalls(ctx context.Context, s *session, calls []llm.ToolCall, deferred bool) error {
 	results := make(chan draft, len(calls))
 	slots := make(chan struct{}, parallelTools)
 	for _, c := range calls {
 		go func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			results <- e.runTool(ctx, s, c)
+			results <- e.runTool(ctx, s, c, deferred)
 		}()
 	}
 	for left := len(calls); left > 0; {
@@ -105,11 +144,15 @@ func (e *Engine) runServerTools(ctx context.Context, s *session, resumed bool) e
 	return ctx.Err()
 }
 
-func (e *Engine) runTool(ctx context.Context, s *session, c llm.ToolCall) (result draft) {
+func (e *Engine) runTool(ctx context.Context, s *session, c llm.ToolCall, deferred bool) (result draft) {
+	as := func(c llm.ToolCall, out string) draft { return toolResult(c.ID, out) }
+	if deferred {
+		as = func(c llm.ToolCall, out string) draft { return notice(c, approvedOutcome, out) }
+	}
 	var out string
 	defer func() {
 		if p := recover(); p != nil {
-			result = toolResult(c.ID, "Error: the tool failed with an internal error.")
+			result = as(c, "Error: the tool failed with an internal error.")
 		}
 	}()
 	if ctx.Err() != nil {
@@ -143,12 +186,15 @@ func (e *Engine) runTool(ctx context.Context, s *session, c llm.ToolCall) (resul
 		}
 	}
 	if errors.Is(err, module.ErrLater) {
+		if deferred { // its place in the history is gone
+			return as(c, "Error: this tool answers later, which it cannot do for a call that waited for approval.")
+		}
 		return draft{laterEvent, laterData{c.ID}}
 	}
 	if err != nil {
-		return toolResult(c.ID, "Error: "+truncate(err.Error(), 2000))
+		return as(c, "Error: "+truncate(err.Error(), 2000))
 	}
-	return toolResult(c.ID, truncate(out, maxToolOutput))
+	return as(c, truncate(out, maxToolOutput))
 }
 
 // truncate keeps the head and the tail, where results usually say what matters.

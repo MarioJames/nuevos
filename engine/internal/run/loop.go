@@ -85,13 +85,32 @@ func (e *Engine) work(ctx context.Context, s *session, resumed bool) (err error)
 		if err := e.runServerTools(ctx, s, resumed); err != nil {
 			return err
 		}
-		if len(s.pending) > 0 { // only calls that need the caller are left
-			return e.advance(ctx, s, step{drafts: []draft{{StatusEvent, StatusData{Status: Waiting}}}, status: Waiting})
+		waiting := step{drafts: []draft{{StatusEvent, StatusData{Status: Waiting}}}, status: Waiting}
+		if s.owed() > 0 { // only the caller can go on
+			return e.advance(ctx, s, waiting)
+		}
+		if held := s.held(); len(held) > 0 {
+			if s.nothingNew() { // asking the model again would only make it wait too
+				waiting.drain = true
+				if err := e.advance(ctx, s, waiting); !errors.Is(err, store.ErrQueued) {
+					return err
+				}
+				continue // something arrived just now
+			}
+			var drafts []draft
+			for _, c := range held {
+				drafts = append(drafts, deferral(c))
+			}
+			if err := e.advance(ctx, s, step{drafts: drafts, status: Running}); err != nil {
+				return err
+			}
+			continue // decisions that wait can be carried out now
 		}
 		if s.queued > 0 {
 			if err := e.advance(ctx, s, step{status: Running, inbox: true}); err != nil {
 				return err
 			}
+			continue // carry out the decisions that came with it
 		}
 		if err := e.compact(ctx, s); err != nil {
 			return err
@@ -122,9 +141,12 @@ func (e *Engine) turn(ctx context.Context, s *session) (Status, error) {
 		Message:      llm.Message{Content: reply.Content, ToolCalls: reply.ToolCalls, Replay: reply.Replay},
 		FinishReason: reply.FinishReason, Usage: used, DurationMS: time.Since(start).Milliseconds(),
 	}}}
-	server, caller := 0, 0
+	server, caller, owed := 0, 0, false
 	for _, c := range reply.ToolCalls {
 		why := s.rejectCall(c)
+		if why == "" && s.cfg.need(c) == approval {
+			why = s.repeated(c)
+		}
 		if last {
 			why = "Error: the turn limit was reached, so the tool did not run."
 		}
@@ -135,10 +157,13 @@ func (e *Engine) turn(ctx context.Context, s *session) (Status, error) {
 			server++
 		default:
 			caller++
+			owed = owed || s.cfg.need(c) == result
 		}
 	}
 	next := StatusData{Status: Running}
 	switch {
+	case len(reply.ToolCalls) == 0 && len(s.open) > 0:
+		next.Status = Waiting // for decisions on deferred calls
 	case len(reply.ToolCalls) == 0:
 		next.Status = Completed
 	case last:
@@ -149,7 +174,9 @@ func (e *Engine) turn(ctx context.Context, s *session) (Status, error) {
 	if next.Status != Running {
 		drafts = append(drafts, draft{StatusEvent, next})
 	}
-	err = e.advance(ctx, s, step{drafts: drafts, status: next.Status, used: used})
+	// Unless it waits for results that only the caller has, what arrived in the
+	// meantime may let the run go on.
+	err = e.advance(ctx, s, step{drafts: drafts, status: next.Status, used: used, drain: next.Status == Waiting && !owed})
 	if errors.Is(err, store.ErrQueued) { // the person wrote something in the meantime, so the run goes on
 		return Running, e.advance(ctx, s, step{drafts: drafts[:len(drafts)-1], status: Running, used: used, inbox: true})
 	}

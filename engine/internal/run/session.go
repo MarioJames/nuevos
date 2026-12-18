@@ -138,6 +138,8 @@ type session struct {
 	pending   []llm.ToolCall    // calls without a result, in call order
 	allowed   map[string]bool   // pending calls that the caller approved
 	later     map[string]bool   // pending calls whose server tool answers through Input
+	open      []llm.ToolCall    // deferred calls without an outcome, in the order they were deferred
+	choices   map[string]bool   // decisions on open calls that are not carried out yet
 	queued    int               // messages that waited in the inbox at the last step
 	files     map[string][]byte // contents for the events that are being applied
 	evict     *time.Timer
@@ -151,7 +153,7 @@ func newSession(id, tenant string, cfg Config, model llm.Model) *session {
 	for _, t := range cfg.ServerTools {
 		all = append(all, t.Tool)
 	}
-	s := &session{id: id, tenant: tenant, cfg: cfg, proto: model.Protocol, images: model.Images, tools: model.Protocol.EncodeTools(all)}
+	s := &session{id: id, tenant: tenant, cfg: cfg, proto: model.Protocol, images: model.Images, tools: model.Protocol.EncodeTools(all), choices: map[string]bool{}}
 	s.base = int64(len(cfg.System)+len(s.tools)) / 3
 	s.tokens = s.base
 	return s
@@ -179,7 +181,23 @@ func (s *session) fold(e store.Event) error {
 		if err := json.Unmarshal(e.Data, &d); err != nil {
 			return err
 		}
-		s.allowed[d.CallID] = d.Approved
+		if _, open := s.openCall(d.CallID); open {
+			s.choices[d.CallID] = d.Approved
+		} else {
+			s.allowed[d.CallID] = d.Approved
+		}
+	case deferredEvent:
+		var d deferredData
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return err
+		}
+		s.foldDeferred(d)
+	case noticeEvent:
+		var d noticeData
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return err
+		}
+		s.foldNotice(d)
 	case laterEvent:
 		var d laterData
 		if err := json.Unmarshal(e.Data, &d); err != nil {
@@ -194,7 +212,7 @@ func (s *session) fold(e store.Event) error {
 		if d.Messages > len(s.history) {
 			return fmt.Errorf("compacts %d of %d messages", d.Messages, len(s.history))
 		}
-		head := entry{role: userEvent, enc: s.proto.Encode(llm.Message{Role: userEvent, Content: summaryIntro + d.Summary})}
+		head := entry{role: userEvent, enc: s.proto.Encode(llm.Message{Role: userEvent, Content: summaryIntro + d.Summary + s.openList()})}
 		s.history = append([]entry{head}, s.history[d.Messages:]...)
 		s.tokens = s.base
 		for _, h := range s.history {
@@ -253,16 +271,6 @@ func (c *Config) need(call llm.ToolCall) need {
 		return approval
 	}
 	return nothing
-}
-
-// waitsFor counts the pending calls that cannot go on without the caller.
-func (s *session) waitsFor() (n int) {
-	for _, c := range s.pending {
-		if s.later[c.ID] || s.cfg.need(c) != nothing && !s.allowed[c.ID] {
-			n++
-		}
-	}
-	return n
 }
 
 // awaits reports whether the caller owes exactly this for the call.

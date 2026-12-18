@@ -192,21 +192,36 @@ type Input struct {
 }
 
 // Input adds tool results, decisions or a follow-up message and resumes the
-// run when nothing else is missing.
+// run when nothing else is missing. A run that works takes a message, and
+// decisions on its deferred calls, before it asks the model again.
 func (e *Engine) Input(ctx context.Context, tenant, id string, in Input) (Status, int64, error) {
 	if err := e.begin(); err != nil {
 		return "", 0, err
 	}
 	defer e.active.Done()
-	only := len(in.ToolResults) == 0 && len(in.Approvals) == 0 // a message
+	queueable := len(in.ToolResults) == 0
+	seen := map[string]bool{}
+	for _, a := range in.Approvals {
+		if seen[a.CallID] {
+			return "", 0, &StateError{fmt.Sprintf("call %q is decided twice", a.CallID)}
+		}
+		seen[a.CallID] = true
+	}
 	for {
-		if only {
-			data, err := json.Marshal(userData{in.Message, in.Files})
+		if queueable {
+			data, err := json.Marshal(inboxData{userData{in.Message, in.Files}, in.Approvals})
 			if err != nil {
 				return "", 0, err
 			}
-			// A loop that works takes the message before it asks the model again.
-			if seq, ok, err := e.store.Queue(ctx, tenant, id, data, ids(in.Files)); ok || err != nil {
+			calls := make([]string, len(in.Approvals))
+			for i, a := range in.Approvals {
+				calls[i] = a.CallID
+			}
+			seq, ok, err := e.store.Queue(ctx, tenant, id, data, ids(in.Files), calls)
+			if errors.Is(err, store.ErrNotOpen) {
+				return Running, seq, &StateError{"run is not waiting for a decision on these calls"}
+			}
+			if ok || err != nil {
 				return Running, seq, err
 			}
 		}
@@ -222,7 +237,7 @@ func (e *Engine) Input(ctx context.Context, tenant, id string, in Input) (Status
 			e.forget(s)
 			continue
 		}
-		if only && status == Running && refused {
+		if queueable && status == Running && refused {
 			continue // it began to work just now
 		}
 		return status, seq, err
@@ -244,29 +259,69 @@ func (e *Engine) input(ctx context.Context, s *session, in Input) (Status, int64
 		answered[r.CallID] = true
 		drafts = append(drafts, toolResult(r.CallID, r.Content))
 	}
+	inPlace, deferred := 0, 0
 	for _, a := range in.Approvals {
-		if !s.awaits(a.CallID, approval) || answered[a.CallID] {
+		switch {
+		case answered[a.CallID]:
+			return s.status, s.seq, &StateError{fmt.Sprintf("call %q is answered twice", a.CallID)}
+		case s.awaits(a.CallID, approval):
+			inPlace++
+			drafts = append(drafts, draft{approvalEvent, a})
+			if !a.Approved {
+				drafts = append(drafts, toolResult(a.CallID, "Error: the user declined this call, so it did not run."))
+			}
+		case s.undecided(a.CallID):
+			deferred++
+			drafts = append(drafts, draft{approvalEvent, a})
+		default:
 			return s.status, s.seq, &StateError{fmt.Sprintf("run is not waiting for an approval of call %q", a.CallID)}
 		}
 		answered[a.CallID] = true
-		drafts = append(drafts, draft{approvalEvent, a})
-		if !a.Approved {
-			drafts = append(drafts, toolResult(a.CallID, "Error: the user declined this call, so it did not run."))
-		}
 	}
-	missing := s.waitsFor() - len(answered)
+	owed, held := s.owed()-len(in.ToolResults), len(s.held())-inPlace
+	// Decisions alone on calls that wait in their place leave the others there.
+	// Anything else is new for the model, and the calls that wait give up their place.
+	resume := owed == 0 && (held == 0 || len(in.ToolResults) > 0 || deferred > 0)
+	var enqueue json.RawMessage
 	if in.Message != "" || len(in.Files) > 0 {
-		if missing > 0 {
-			return s.status, s.seq, &StateError{fmt.Sprintf("run still needs %d tool results or approvals before a new message", missing)}
+		if owed > 0 {
+			return s.status, s.seq, &StateError{fmt.Sprintf("run still needs %d tool results before a new message", owed)}
 		}
-		drafts = append(drafts, draft{userEvent, userData{in.Message, in.Files}})
+		msg := userData{in.Message, in.Files}
+		var deferrals []draft
+		toRun := false // approved calls that have no result yet
+		for _, c := range s.pending {
+			switch _, decided := s.allowed[c.ID]; {
+			case !answered[c.ID] && !decided && !s.later[c.ID] && s.cfg.need(c) == approval:
+				deferrals = append(deferrals, deferral(c)) // gives up its place to the message
+			case !(answered[c.ID] && !approvedIn(in, c.ID)):
+				toRun = true
+			}
+		}
+		// The calls that give up their place do so at once, so a decision on them
+		// is welcome from now on.
+		drafts = append(drafts, deferrals...)
+		if !toRun {
+			drafts = append(drafts, draft{userEvent, msg})
+		} else {
+			// The message has to come after their results, so the loop takes it then.
+			var err error
+			if enqueue, err = json.Marshal(inboxData{userData: msg}); err != nil {
+				return s.status, s.seq, err
+			}
+		}
+		resume = true
 	}
 	status := s.status
-	if missing == 0 {
+	if resume {
 		status = Running
 		drafts = append(drafts, draft{StatusEvent, StatusData{Status: Running}})
 	}
-	if err := e.commit(ctx, s, step{drafts: drafts, status: status}); err != nil {
+	st := step{drafts: drafts, status: status, enqueue: enqueue}
+	if enqueue != nil {
+		st.files = ids(in.Files)
+	}
+	if err := e.commit(ctx, s, st); err != nil {
 		return s.status, s.seq, err
 	}
 	seq := s.seq
@@ -274,6 +329,10 @@ func (e *Engine) input(ctx context.Context, s *session, in Input) (Status, int64
 		e.start(s, false)
 	}
 	return status, seq, nil
+}
+
+func approvedIn(in Input, callID string) bool {
+	return slices.ContainsFunc(in.Approvals, func(a Approval) bool { return a.CallID == callID && a.Approved })
 }
 
 // Cancel stops a run wherever it works and waits briefly for the effect.
@@ -330,6 +389,10 @@ type step struct {
 	status Status
 	used   store.Usage
 	inbox  bool // also take the messages that wait, as the last ones before the status
+	// enqueue puts a message into the inbox at once, with the files it names.
+	enqueue json.RawMessage
+	files   []string
+	drain   bool // to wait, the inbox has to be empty
 }
 
 // tell is the fact that the run has a new status. The store adds the usage.
@@ -343,6 +406,9 @@ func (s *session) closing(d StatusData) step {
 	var out []draft
 	for _, c := range s.pending {
 		out = append(out, toolResult(c.ID, "Error: the run stopped before this call returned a result. It may or may not have taken effect."))
+	}
+	for _, c := range s.open {
+		out = append(out, notice(c, stoppedOutcome, ""))
 	}
 	return step{drafts: append(out, draft{StatusEvent, d}), status: d.Status, inbox: true}
 }
@@ -361,9 +427,12 @@ func (e *Engine) commit(ctx context.Context, s *session, st step) error {
 			if err != nil {
 				return err
 			}
-			var add []draft
+			add, err := s.taken(waiting, drafts)
+			if err != nil {
+				return err
+			}
 			for _, m := range waiting {
-				add, change.Taken = append(add, draft{userEvent, m.Data}), append(change.Taken, m.ID)
+				change.Taken = append(change.Taken, m.ID)
 			}
 			at := len(drafts)
 			if at > 0 && drafts[at-1].typ == StatusEvent {
@@ -375,7 +444,7 @@ func (e *Engine) commit(ctx context.Context, s *session, st step) error {
 		if events, err = s.events(drafts); err != nil {
 			return err
 		}
-		change.Events, change.Files = events, filesOf(drafts)
+		change.Events, change.Files, change.Enqueue, change.Drain = events, append(filesOf(drafts), st.files...), st.enqueue, st.drain
 		if s.status == Running {
 			change.Owner = e.id
 		}

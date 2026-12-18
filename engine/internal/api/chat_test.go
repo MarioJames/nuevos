@@ -242,7 +242,7 @@ func (writer) Call(_ context.Context, s module.Scope, name, _ string) (string, e
 }
 
 func TestAgents(t *testing.T) {
-	m := newFakeModel(t, callReply([3]string{"c1", "mail__read", `{}`}, [3]string{"c2", "mail__send", `{}`}), textReply("ok"), textReply("ok"))
+	m := newFakeModel(t, callReply([3]string{"c1", "mail__read", `{}`}, [3]string{"c2", "mail__send", `{}`}), textReply("ok"), textReply("ok"), textReply("ok"))
 	offers := &module.Offers{}
 	offers.Add(agents{
 		"all":  `{"system":"You help."}`,
@@ -260,11 +260,18 @@ func TestAgents(t *testing.T) {
 	if r := m.request(0); r["model"] != "real-model" || len(r["tools"].([]any)) != 4 {
 		t.Errorf("request: %v", r)
 	}
+	// The read ran, so the model went on while the send waits.
+	if h := m.history(1); !strings.Contains(h, "Waiting for the user's approval") || m.calls() != 2 {
+		t.Fatalf("%d calls, history: %s", m.calls(), h)
+	}
 	c.input(id, `{"approvals":[{"call_id":"c2","approved":true}]}`, http.StatusAccepted)
 	c.waitFor(id, run.Completed)
+	if h := m.history(2); !strings.Contains(h, "the user approved it and it ran") {
+		t.Fatalf("history: %s", h)
+	}
 	id = c.create(`{"agent":"some","toolsets":{"runs":{}},"system":"You win.","messages":[{"role":"user","content":"hi"}]}`)
 	c.waitFor(id, run.Completed)
-	if r := m.request(2); r["model"] != "small" || len(r["tools"].([]any)) != 4 || !strings.Contains(m.history(2), "You win.") {
+	if r := m.request(3); r["model"] != "small" || len(r["tools"].([]any)) != 4 || !strings.Contains(m.history(3), "You win.") {
 		t.Errorf("request: %v", r)
 	}
 }
