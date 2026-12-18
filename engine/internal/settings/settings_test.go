@@ -32,6 +32,9 @@ func TestExampleLoads(t *testing.T) {
 	if claude.Protocol != (anthropic.Messages{}) || claude.Name != "claude-sonnet-5-5" || claude.ContextWindow == 0 {
 		t.Errorf("model: %+v", claude)
 	}
+	if c.Small != "gpt-4.1-mini" {
+		t.Errorf("Small = %q, want gpt-4.1-mini from the example", c.Small)
+	}
 }
 
 func TestMistakesAreReportedTogether(t *testing.T) {
@@ -150,6 +153,27 @@ func TestMaxConcurrent(t *testing.T) {
 	}
 	if got := c.Models["a"].MaxConcurrent; got != 0 {
 		t.Errorf("max_concurrent without the setting = %d, want 0", got)
+	}
+}
+
+func TestSmallModel(t *testing.T) {
+	models := `"models":{"big":{"base_url":"http://x","api_key_secret":"k"},"tiny":{"base_url":"http://x","api_key_secret":"k"}}`
+	c, err := Load(context.Background(), json.RawMessage(`{"small_model":"tiny",`+models+`}`), secrets{"k": "v"})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Small != "tiny" {
+		t.Errorf("Small = %q, want tiny", c.Small)
+	}
+	c, err = Load(context.Background(), json.RawMessage(`{`+models+`}`), secrets{"k": "v"})
+	if err != nil {
+		t.Fatalf("Load without small_model: %v", err)
+	}
+	if c.Small != "" {
+		t.Errorf("Small without the setting = %q, want empty", c.Small)
+	}
+	if _, err := Load(context.Background(), json.RawMessage(`{"small_model":"nope",`+models+`}`), secrets{"k": "v"}); err == nil || !strings.Contains(err.Error(), "small_model") || !strings.Contains(err.Error(), "nope") {
+		t.Errorf("unknown small_model: err = %v, want a mention of small_model and nope", err)
 	}
 }
 

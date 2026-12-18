@@ -3,6 +3,7 @@ package run
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -48,6 +49,7 @@ type Config struct {
 	By          server.Identity            `json:"by"` // tools act with the rights of this person
 	Agent       string                     `json:"agent,omitempty"`
 	Model       string                     `json:"model"`
+	Effort      string                     `json:"effort,omitempty"` // this run's effort, replacing the model's; "" keeps the model's
 	System      string                     `json:"system,omitempty"`
 	Tools       []llm.Tool                 `json:"tools,omitempty"`        // executed by the caller
 	ServerTools []ServerTool               `json:"server_tools,omitempty"` // executed here
@@ -111,7 +113,7 @@ type entry struct {
 	enc    llm.Encoded
 	images int         // pictures in enc
 	pixels int         // bytes that they take there
-	msg    llm.Message // an assistant message with replay bound to the history, to encode it again after a compaction
+	msg    llm.Message // the message behind enc, to encode it again for another model or after a compaction drops replay bound to the history
 }
 
 // tokens is a deliberately high estimate: three bytes per token. Providers count
@@ -149,12 +151,17 @@ type session struct {
 	relayLast time.Time  // when delta text was last sent to the relay
 }
 
-func newSession(id, tenant string, cfg Config, model llm.Model) *session {
-	all := slices.Clone(cfg.Tools)
-	for _, t := range cfg.ServerTools {
+// allTools is every tool the model sees, the caller's and the server's.
+func (c *Config) allTools() []llm.Tool {
+	all := slices.Clone(c.Tools)
+	for _, t := range c.ServerTools {
 		all = append(all, t.Tool)
 	}
-	s := &session{id: id, tenant: tenant, cfg: cfg, proto: model.Protocol, images: model.Images, tools: model.Protocol.EncodeTools(all), choices: map[string]bool{}}
+	return all
+}
+
+func newSession(id, tenant string, cfg Config, model llm.Model) *session {
+	s := &session{id: id, tenant: tenant, cfg: cfg, proto: model.Protocol, images: model.Images, tools: model.Protocol.EncodeTools(cfg.allTools()), choices: map[string]bool{}}
 	s.base = int64(len(cfg.System)+len(s.tools)) / 3
 	s.tokens = s.base
 	return s
@@ -224,11 +231,12 @@ func (s *session) fold(e store.Event) error {
 				}
 				m := kept[i].msg
 				m.Replay = nil
-				kept[i].msg = llm.Message{}
+				kept[i].msg = m
 				kept[i].enc = s.proto.Encode(m)
 			}
 		}
-		head := entry{role: userEvent, enc: s.proto.Encode(llm.Message{Role: userEvent, Content: summaryIntro + d.Summary + s.openList()})}
+		headMsg := llm.Message{Role: userEvent, Content: summaryIntro + d.Summary + s.openList()}
+		head := entry{role: userEvent, enc: s.proto.Encode(headMsg), msg: headMsg}
 		s.history = append([]entry{head}, kept...)
 		s.tokens = s.base
 		for _, h := range s.history {
@@ -249,10 +257,7 @@ func (s *session) fold(e store.Event) error {
 			return err
 		}
 		d.Role = e.Type
-		h := entry{role: e.Type, enc: s.proto.Encode(d.Message)}
-		if len(d.Replay) > 0 && s.proto.ReplayBoundToHistory() {
-			h.msg = d.Message
-		}
+		h := entry{role: e.Type, enc: s.proto.Encode(d.Message), msg: d.Message}
 		s.history = append(s.history, h)
 		s.tokens += h.tokens()
 		switch e.Type {
@@ -315,6 +320,28 @@ func (s *session) messages(n int) []llm.Encoded {
 	out := make([]llm.Encoded, n)
 	for i := range out {
 		out[i] = s.history[i].enc
+	}
+	return out
+}
+
+// messagesFor encodes the first n entries for another protocol, such as the
+// small model that writes a summary. Replay belongs to the protocol that
+// produced it, so another protocol gets the message without it. An entry
+// whose message was not kept falls back to its stored encoding.
+func (s *session) messagesFor(n int, proto llm.Protocol) []llm.Encoded {
+	out := make([]llm.Encoded, n)
+	same := reflect.TypeOf(proto) == reflect.TypeOf(s.proto)
+	for i := range out {
+		h := s.history[i]
+		if h.msg.Role == "" {
+			out[i] = h.enc
+			continue
+		}
+		m := h.msg
+		if !same {
+			m.Replay = nil
+		}
+		out[i] = proto.Encode(m)
 	}
 	return out
 }

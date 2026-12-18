@@ -95,6 +95,8 @@ type Request struct {
 	Tools    []byte // from Protocol.EncodeTools, nil without tools
 	// NoTools keeps the tool definitions in the prompt but forbids calling them.
 	NoTools bool
+	// MaxOutputTokens caps this one request. 0 uses the model's own cap.
+	MaxOutputTokens int64
 }
 
 type Usage struct {

@@ -143,8 +143,12 @@ func (Responses) Build(m llm.Model, r llm.Request) llm.HTTPRequest {
 			parts = append(parts, []byte(`,"tool_choice":"none"`))
 		}
 	}
-	if m.MaxOutputTokens > 0 {
-		parts = append(parts, []byte(`,"max_output_tokens":`), []byte(strconv.FormatInt(m.MaxOutputTokens, 10)))
+	maxTokens := m.MaxOutputTokens
+	if r.MaxOutputTokens > 0 {
+		maxTokens = r.MaxOutputTokens
+	}
+	if maxTokens > 0 {
+		parts = append(parts, []byte(`,"max_output_tokens":`), []byte(strconv.FormatInt(maxTokens, 10)))
 	}
 	return llm.HTTPRequest{
 		Path:   "/responses",

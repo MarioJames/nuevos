@@ -71,5 +71,12 @@ func (s *session) userEntry(d userData) entry {
 		m.Content = strings.TrimPrefix(m.Content+"\n\n"+note, "\n\n")
 	}
 	h.images, h.enc = len(m.Images), s.proto.Encode(m)
+	// The kept copy is for a summary by another model. It goes without the
+	// pictures, which would double what a run holds in memory.
+	h.msg = m
+	if len(m.Images) > 0 {
+		h.msg.Images = nil
+		h.msg.Content = strings.TrimPrefix(fmt.Sprintf("%s\n\n[%d pictures, not shown here]", m.Content, len(m.Images)), "\n\n")
+	}
 	return h
 }

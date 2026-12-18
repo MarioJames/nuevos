@@ -35,10 +35,7 @@ func (e *Engine) compact(ctx context.Context, s *session) error {
 			slog.Warn("history is near the context window but cannot be shortened", "run", s.id, "tokens", s.tokens)
 			return nil
 		}
-		ask := s.proto.Encode(llm.Message{Role: userEvent, Content: summaryPrompt})
-		reply, err := e.call(ctx, s, llm.Request{
-			System: s.cfg.System, Messages: append(s.messages(n), ask), Tools: s.tools, NoTools: true,
-		}, func(string) {})
+		reply, err := e.summarise(ctx, s, n)
 		if err != nil {
 			return err
 		}
@@ -57,6 +54,30 @@ func (e *Engine) compact(ctx context.Context, s *session) error {
 		}
 	}
 	return nil
+}
+
+// summarise asks for the summary of the first n messages. The small model
+// writes it when one is set, with the history encoded for its protocol; the
+// run's own model writes it otherwise, as before.
+func (e *Engine) summarise(ctx context.Context, s *session, n int) (llm.Reply, error) {
+	if e.Small == "" {
+		ask := s.proto.Encode(llm.Message{Role: userEvent, Content: summaryPrompt})
+		return e.call(ctx, s, llm.Request{
+			System: s.cfg.System, Messages: append(s.messages(n), ask), Tools: s.tools, NoTools: true,
+		}, func(string) {})
+	}
+	model, ok := e.Models[e.Small]
+	if !ok {
+		return llm.Reply{}, &failure{Error{"compaction_failed", "the small model is not configured"}}
+	}
+	ask := model.Protocol.Encode(llm.Message{Role: userEvent, Content: summaryPrompt})
+	return e.callModel(ctx, e.Small, model, llm.Request{
+		System:   s.cfg.System,
+		Messages: append(s.messagesFor(n, model.Protocol), ask),
+		Tools:    model.Protocol.EncodeTools(s.cfg.allTools()), NoTools: true,
+	}, func(string) {}, func(attempt int) {
+		e.publishRetry(s, attempt+1)
+	})
 }
 
 // compactable returns how many leading messages to summarize: as many as fit

@@ -126,6 +126,9 @@ func (Messages) EncodeTools(tools []llm.Tool) []byte {
 
 func (Messages) Build(m llm.Model, r llm.Request) llm.HTTPRequest {
 	maxTokens := m.MaxOutputTokens
+	if r.MaxOutputTokens > 0 {
+		maxTokens = r.MaxOutputTokens
+	}
 	if maxTokens == 0 {
 		maxTokens = 8192
 	}

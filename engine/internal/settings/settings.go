@@ -27,11 +27,13 @@ var protocols = map[string]llm.Protocol{
 type Runtime struct {
 	Models  map[string]llm.Model
 	Default string // the model of a run that names none
+	Small   string // the model for short requests and history summaries; "" means the default model
 }
 
 func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) (Runtime, error) {
 	var file struct {
 		DefaultModel string `json:"default_model"`
+		SmallModel   string `json:"small_model"`
 		Models       map[string]struct {
 			Protocol        string `json:"protocol"`
 			BaseURL         string `json:"base_url"`
@@ -107,6 +109,11 @@ func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) 
 		out.Default = slices.Min(slices.Collect(maps.Keys(out.Models)))
 	} else if _, ok := out.Models[out.Default]; !ok {
 		check("default_model", fmt.Errorf("there is no model %q", out.Default))
+	}
+	if out.Small = file.SmallModel; out.Small != "" {
+		if _, ok := out.Models[out.Small]; !ok {
+			check("small_model", fmt.Errorf("there is no model %q", out.Small))
+		}
 	}
 	return out, errors.Join(errs...)
 }

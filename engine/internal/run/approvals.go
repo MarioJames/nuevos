@@ -90,7 +90,8 @@ func (s *session) foldDeferred(d deferredData) {
 	c := llm.ToolCall{ID: d.CallID, Name: d.Name, Arguments: d.Arguments}
 	s.pending = slices.DeleteFunc(s.pending, func(p llm.ToolCall) bool { return p.ID == c.ID })
 	s.open = append(s.open, c)
-	h := entry{role: toolEvent, enc: s.proto.Encode(llm.Message{Role: toolEvent, Content: deferredText, ToolCallID: c.ID})}
+	msg := llm.Message{Role: toolEvent, Content: deferredText, ToolCallID: c.ID}
+	h := entry{role: toolEvent, enc: s.proto.Encode(msg), msg: msg}
 	s.history = append(s.history, h)
 	s.tokens += h.tokens()
 }
@@ -98,7 +99,8 @@ func (s *session) foldDeferred(d deferredData) {
 func (s *session) foldNotice(d noticeData) {
 	s.open = slices.DeleteFunc(s.open, func(c llm.ToolCall) bool { return c.ID == d.CallID })
 	delete(s.choices, d.CallID)
-	h := entry{role: userEvent, enc: s.proto.Encode(llm.Message{Role: userEvent, Content: d.text()})}
+	msg := llm.Message{Role: userEvent, Content: d.text()}
+	h := entry{role: userEvent, enc: s.proto.Encode(msg), msg: msg}
 	s.history = append(s.history, h)
 	s.tokens += h.tokens()
 }

@@ -216,14 +216,26 @@ func (e *Engine) advance(ctx context.Context, s *session, st step) error {
 	}
 }
 
-// call streams one model request and repeats it after temporary failures.
-// Every attempt takes a slot of the model first and gives it back when the
-// attempt ends, so the wait before a retry holds no slot.
+// call streams one request to the run's model, with the effort the run asked
+// for in place of the model's own when it names one.
 func (e *Engine) call(ctx context.Context, s *session, r llm.Request, onText func(string)) (llm.Reply, error) {
+	model := e.Models[s.cfg.Model]
+	if s.cfg.Effort != "" {
+		model.Effort = s.cfg.Effort
+	}
+	return e.callModel(ctx, s.cfg.Model, model, r, onText, func(attempt int) {
+		e.publishRetry(s, attempt+1)
+	})
+}
+
+// callModel streams one model request and repeats it after temporary failures.
+// Every attempt takes a slot of the model first and gives it back when the
+// attempt ends, so the wait before a retry holds no slot. onRetry, when set,
+// is told about every retry that follows.
+func (e *Engine) callModel(ctx context.Context, name string, model llm.Model, r llm.Request, onText func(string), onRetry func(attempt int)) (llm.Reply, error) {
 	var waited time.Duration
 	for attempt := 0; ; attempt++ {
-		model := e.Models[s.cfg.Model]
-		release, err := e.acquire(ctx, s.cfg.Model)
+		release, err := e.acquire(ctx, name)
 		if err != nil {
 			return llm.Reply{}, err
 		}
@@ -236,8 +248,10 @@ func (e *Engine) call(ctx context.Context, s *session, r llm.Request, onText fun
 		if !ok {
 			return reply, err
 		}
-		slog.Warn("model call failed, trying again", "run", s.id, "attempt", attempt+1, "delay", delay, "error", err)
-		e.publishRetry(s, attempt+1)
+		slog.Warn("model call failed, trying again", "model", name, "attempt", attempt+1, "delay", delay, "error", err)
+		if onRetry != nil {
+			onRetry(attempt)
+		}
 		select {
 		case <-ctx.Done():
 			return llm.Reply{}, ctx.Err()

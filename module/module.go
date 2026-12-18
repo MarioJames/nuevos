@@ -125,6 +125,15 @@ type Runner interface {
 	Delete(ctx context.Context, by server.Identity, id string) error
 }
 
+// Models answers short requests around a run, such as naming a conversation.
+// The engine offers it. A call is not a run: nothing is stored or counted.
+type Models interface {
+	// Complete sends one system prompt and one user message to the small model
+	// (setting runs.small_model, otherwise the default model) and returns the
+	// text of its answer. No tools, no history, no thinking.
+	Complete(ctx context.Context, system, user string) (string, error)
+}
+
 // EngineFacts are the facts that modules can receive from the engine.
 var EngineFacts = []string{"runs.status"}
 

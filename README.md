@@ -121,6 +121,7 @@ environment: `docker run --rm -i -e DATABASE_URL -e NUEVOS_SECRET_KEYS <image> s
 | `platform.allow_networks` | none | Networks such as `["10.1.0.0/16", "192.168.7.5/32"]` that agents may read web pages from and people may import plugins from, on every port. Without it only public addresses. |
 | `platform.url` | empty | Address under which people reach this deployment, such as `https://nuevos.example.com`, without a trailing slash. Plugin tokens are off until it is set; the token issuer is this address. |
 | `runs.default_model` | first by name | Model of a run that names none. |
+| `runs.small_model` | the default model | Model for titles and history summaries. Short requests to it are not runs: nothing is stored or counted. A history summary instead uses the run's own model when this is empty. |
 | `runs.models.<name>.protocol` | `openai-chat` | `openai-chat`, `openai-responses` or `anthropic`. |
 | `runs.models.<name>.base_url`, `api_key_secret` | required | Provider base URL; secret of `runs` holding its API key. |
 | `runs.models.<name>.model` | entry name | Provider model name. |
@@ -129,6 +130,7 @@ environment: `docker run --rm -i -e DATABASE_URL -e NUEVOS_SECRET_KEYS <image> s
 | `runs.models.<name>.compact_at` | 80% of `context_window` | Estimated prompt size in tokens above which older messages are replaced by a summary. For a model whose price rises above a prompt size, set this below that size. |
 | `runs.models.<name>.max_output_tokens` | | Output cap per model call (`anthropic`: 8192 when not set). |
 | `runs.models.<name>.max_concurrent` | `0` (no limit) | Requests in flight to this model in one server process; further model calls wait their turn. With several server processes the counts add up, so divide a provider limit by the number of processes. |
+| `runs.models.<name>.effort` | | How hard the model should think (`minimal`, `low`, `medium`, `high`, `xhigh` or `max`). A run request may name its own `effort`, which replaces this model's for that run only and is kept with the run, so another instance that takes the run over sends the same effort. |
 | `web.search.provider` | required | `searxng` (with `base_url`; the instance must allow the format `json`) or `tavily` (with `api_key_secret`). |
 | `sandbox.url`, `key_secret` | required | Address of an [Onlyboxes](https://github.com/coolfan1024/onlyboxes) console, and the secret of `sandbox` with its JIT signing key. Give its workers a network without a way out. |
 | `plugins.dir`, `allow` | | A folder with one folder for each plugin of the company, and for each of these plugins the workspace IDs that may use it, or `["*"]`. |

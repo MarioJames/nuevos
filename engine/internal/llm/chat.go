@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 )
 
@@ -86,6 +87,9 @@ func (Chat) Build(m Model, r Request) HTTPRequest {
 	parts = append(JoinBodies(parts, r.Messages), []byte{']'})
 	if m.Effort != "" {
 		parts = append(parts, []byte(`,"reasoning_effort":`), MustJSON(m.Effort))
+	}
+	if r.MaxOutputTokens > 0 {
+		parts = append(parts, []byte(`,"max_completion_tokens":`), []byte(strconv.FormatInt(r.MaxOutputTokens, 10)))
 	}
 	if r.Tools != nil {
 		parts = append(parts, []byte(`,"tools":`), r.Tools)

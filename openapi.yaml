@@ -754,12 +754,16 @@ components:
             required:
               - name
               - images
+              - effort
             properties:
               name:
                 type: string
               images:
                 type: boolean
                 description: The model understands pictures.
+              effort:
+                type: string
+                description: Effort configured for this model, or empty when none is.
         toolsets:
           type: array
           items:
@@ -804,6 +808,22 @@ components:
         model:
           type: string
           description: Name of a model entry in the `runs` configuration. Without it the default model answers.
+        effort:
+          type: string
+          enum:
+            - minimal
+            - low
+            - medium
+            - high
+            - xhigh
+            - max
+          description: |
+            How hard the model should think for this run. It replaces the
+            model's configured effort for this run only, and is kept with the
+            run, so another instance that takes it over sends the same effort.
+            A run begun with `from` uses the effort of its own request, not
+            the effort of the run it copies. Without it the model's configured
+            effort is sent.
         system:
           type: string
         messages:

@@ -43,7 +43,7 @@ type service struct {
 	work chan struct{}
 }
 
-// New also offers the module.Runner and the module.Files of this engine.
+// New also offers the module.Runner, module.Files and module.Models of this engine.
 func New(st *store.Store, engine *run.Engine, srv *server.Server, offers *module.Offers) http.Handler {
 	s := &service{st, engine, offers, srv.Who, srv.Rights, make(chan struct{}, 2*runtime.GOMAXPROCS(0))}
 	offers.Add(s)
@@ -113,13 +113,14 @@ func (s *service) health(w http.ResponseWriter, r *http.Request) {
 type modelOption struct {
 	Name   string `json:"name"`
 	Images bool   `json:"images"`
+	Effort string `json:"effort"`
 }
 
 // options names what a run can be started with. The first model is the default.
 func (s *service) options(w http.ResponseWriter, _ *http.Request, who *server.Rights) {
 	models := []modelOption{}
 	for _, name := range slices.Sorted(maps.Keys(s.engine.Models)) {
-		m := modelOption{name, s.engine.Models[name].Images}
+		m := modelOption{name, s.engine.Models[name].Images, s.engine.Models[name].Effort}
 		if name == s.engine.Default {
 			models = slices.Insert(models, 0, m)
 		} else {
@@ -132,6 +133,7 @@ func (s *service) options(w http.ResponseWriter, _ *http.Request, who *server.Ri
 type createRequest struct {
 	Agent        string                     `json:"agent"`
 	Model        string                     `json:"model"`
+	Effort       string                     `json:"effort"`
 	System       string                     `json:"system"`
 	Messages     []message                  `json:"messages"`
 	From         *run.From                  `json:"from"`
@@ -196,6 +198,11 @@ var toolName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 func (q *createRequest) validate(engine *run.Engine) error {
 	if !engine.HasModel(q.Model) {
 		return fmt.Errorf("model %q is not configured", q.Model)
+	}
+	switch q.Effort {
+	case "", "minimal", "low", "medium", "high", "xhigh", "max":
+	default:
+		return fmt.Errorf("effort %q is not one of minimal, low, medium, high, xhigh, max", q.Effort)
 	}
 	if q.Approve != "" && q.Approve != "changes" {
 		return errors.New(`approve must be "changes" or left out`)
@@ -327,7 +334,7 @@ func (s *service) create(ctx context.Context, who *server.Rights, id string, q *
 	return s.engine.Create(ctx, id, run.Config{
 		By:    who.Identity,
 		Agent: q.Agent,
-		Model: q.Model, System: system, Tools: q.Tools, ServerTools: serverTools,
+		Model: q.Model, Effort: q.Effort, System: system, Tools: q.Tools, ServerTools: serverTools,
 		Grants: q.Toolsets, MaxTurns: q.MaxTurns, Approve: q.Approve,
 	}, q.From, messages)
 }
@@ -393,6 +400,11 @@ func (s *service) Delete(ctx context.Context, by server.Identity, id string) err
 		return err
 	}
 	return s.store.Delete(ctx, id)
+}
+
+// Complete implements module.Models. It is not a run: nothing is stored.
+func (s *service) Complete(ctx context.Context, system, user string) (string, error) {
+	return s.engine.Complete(ctx, system, user)
 }
 
 func (s *service) deleteRun(w http.ResponseWriter, r *http.Request, who *server.Rights) {

@@ -139,8 +139,8 @@ func newInstanceWith(t *testing.T, dbURL, modelURL string, opts run.Options, off
 		t.Fatal(err)
 	}
 	opts.Models = map[string]llm.Model{
-		"m":     {Protocol: llm.Chat{}, BaseURL: modelURL, APIKey: "k", Name: "real-model"},
-		"small": {Protocol: llm.Chat{}, BaseURL: modelURL, APIKey: "k", Name: "small", ContextWindow: 1000},
+		"m":     {Protocol: llm.Chat{}, BaseURL: modelURL, APIKey: "k", Name: "real-model", Effort: "medium"},
+		"small": {Protocol: llm.Chat{}, BaseURL: modelURL, APIKey: "k", Name: "small", ContextWindow: 1000, Effort: "high"},
 		"sees":  {Protocol: llm.Chat{}, BaseURL: modelURL, APIKey: "k", Name: "sees", Images: true},
 		"early": {Protocol: llm.Chat{}, BaseURL: modelURL, APIKey: "k", Name: "early", ContextWindow: 100000, CompactAt: 500},
 		"roomy": {Protocol: llm.Chat{}, BaseURL: modelURL, APIKey: "k", Name: "roomy", ContextWindow: 100000, CompactAt: 5000},
@@ -372,7 +372,7 @@ func TestAccess(t *testing.T) {
 		}
 	}
 	if code, b := c.do("GET", "/v1/runs/options", ""); code != http.StatusOK || strings.TrimSpace(string(b)) !=
-		`{"models":[{"name":"m","images":false},{"name":"early","images":false},{"name":"roomy","images":false},{"name":"sees","images":true},{"name":"small","images":false}],"toolsets":["runs"]}` {
+		`{"models":[{"name":"m","images":false,"effort":"medium"},{"name":"early","images":false,"effort":""},{"name":"roomy","images":false,"effort":""},{"name":"sees","images":true,"effort":""},{"name":"small","images":false,"effort":"high"}],"toolsets":["runs"]}` {
 		t.Errorf("options: %d %s", code, b)
 	}
 	for _, header := range []string{"", "Bearer ", "Bearer wrong"} {

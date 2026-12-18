@@ -47,6 +47,7 @@ var (
 type Options struct {
 	Models   map[string]llm.Model
 	Default  string // the model of a run that names none
+	Small    string // the model for short requests and history summaries; "" means the default model for short requests and the run's own model for summaries
 	Toolsets map[string]module.Toolset
 	// Rights looks up what the person behind a run may do now.
 	Rights func(context.Context, server.Identity) (*server.Rights, error)
