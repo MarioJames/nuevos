@@ -272,6 +272,9 @@
           "id": {
             "type": "string"
           },
+          "pinned": {
+            "type": "boolean"
+          },
           "run_id": {
             "type": "string"
           },
@@ -298,7 +301,8 @@
           "run_id",
           "status",
           "active_at",
-          "created_at"
+          "created_at",
+          "pinned"
         ],
         "type": "object"
       },
@@ -311,6 +315,9 @@
             "type": "string"
           },
           "approve": {
+            "type": "string"
+          },
+          "effort": {
             "type": "string"
           },
           "files": {
@@ -336,18 +343,18 @@
         ],
         "type": "object"
       },
-      "ConversationsRenameBody": {
+      "ConversationsPatchBody": {
         "additionalProperties": false,
         "properties": {
+          "pinned": {
+            "type": "boolean"
+          },
           "title": {
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           }
         },
-        "required": [
-          "title"
-        ],
         "type": "object"
       },
       "ConversationsSwitchBody": {
@@ -390,6 +397,9 @@
             "type": "integer"
           },
           "approve": {
+            "type": "string"
+          },
+          "effort": {
             "type": "string"
           },
           "files": {
@@ -2153,7 +2163,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ConversationsRenameBody"
+                "$ref": "#/components/schemas/ConversationsPatchBody"
               }
             }
           },

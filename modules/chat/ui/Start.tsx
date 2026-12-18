@@ -40,6 +40,7 @@ export default function Start() {
     const conversation = await send<Conversation>('POST', '/v1/chat/conversations', {
       agent: selectedId,
       approve: info.approve,
+      effort: info.effort,
       files: info.files.map((f) => f.id),
       message: info.message.trim(),
       model: info.model || undefined,

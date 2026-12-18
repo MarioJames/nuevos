@@ -1,12 +1,12 @@
 import { Text } from '@lobehub/ui';
 import { Group, Mark, Row, Side, useSignal, useT } from '@nuevos/ui';
-import { Hash, MessageSquarePlus, Search, SlidersHorizontal } from 'lucide-react';
+import { MessageSquarePlus, Search, SlidersHorizontal } from 'lucide-react';
 import { useState } from 'react';
 import { useLocation, useParams } from 'react-router';
 import useSWR, { mutate } from 'swr';
 
 import { agentLetter, agentName, getConversation, listConversations, useAgent, type Conversation } from './api';
-import { PlainRow, WaitDot } from './bits';
+import { ConversationRow, PlainRow } from './bits';
 import { SearchDialog } from './dialog';
 
 const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
@@ -34,17 +34,10 @@ export default function Topics() {
   const topics = useSWR(['chat/conversations', 'topics', agentId], () => listConversations({ agent: agentId, page: 1, size: 50 }));
   useSignal('chat', () => void mutate((key) => Array.isArray(key) && key[0] === 'chat/conversations'));
   const groups = [t('group.today'), t('group.yesterday'), t('group.week'), t('group.earlier')];
+  const all = topics.data?.items ?? [];
+  const pinned = all.filter((c) => c.pinned);
   const rows = (items: Conversation[]) =>
-    items.map((c) => (
-      <Row
-        active={pathname === `/chat/${c.id}`}
-        href={`/chat/${c.id}`}
-        icon={Hash}
-        key={c.id}
-        label={c.title}
-        trail={c.status === 'waiting' ? <WaitDot label={t('waiting')} /> : undefined}
-      />
-    ));
+    items.map((c) => <ConversationRow active={pathname === `/chat/${c.id}`} c={c} key={c.id} />);
 
   return (
     <Side back="/" lead={<Mark color={a?.color || undefined} size={28}>{letter}</Mark>} title={name}>
@@ -52,8 +45,9 @@ export default function Topics() {
       <PlainRow icon={Search} label={t('search')} onClick={() => setSearchOpen(true)} />
       {agentId !== 'default' && !gone && <Row href={`/agents/${agentId}`} icon={SlidersHorizontal} label={t('agent.settings')} />}
       <div style={{ blockSize: 8 }} />
+      {pinned.length > 0 && <Group title={t('group.pinned')}>{rows(pinned)}</Group>}
       {groups.map((title, i) => {
-        const items = (topics.data?.items ?? []).filter((c) => bucket(c.active_at, Date.now()) === i);
+        const items = all.filter((c) => !c.pinned && bucket(c.active_at, Date.now()) === i);
         return items.length ? (
           <Group key={title} title={title}>
             {rows(items)}

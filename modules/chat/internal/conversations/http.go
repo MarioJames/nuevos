@@ -16,6 +16,7 @@ type conversationBody struct {
 	Files   []string `json:"files,omitempty"`
 	Model   string   `json:"model,omitempty" maxLength:"200"`
 	Approve string   `json:"approve,omitempty"`
+	Effort  string   `json:"effort,omitempty"`
 }
 
 type createInput struct {
@@ -28,6 +29,7 @@ type versionBody struct {
 	Files   []string `json:"files,omitempty"`
 	Model   string   `json:"model,omitempty" maxLength:"200"`
 	Approve string   `json:"approve,omitempty"`
+	Effort  string   `json:"effort,omitempty"`
 }
 
 type createVersionInput struct {
@@ -44,13 +46,14 @@ type switchInput struct {
 	Body switchBody
 }
 
-type renameBody struct {
-	Title string `json:"title" minLength:"1" maxLength:"200"`
+type patchBody struct {
+	Title  *string `json:"title,omitempty" minLength:"1" maxLength:"200"`
+	Pinned *bool   `json:"pinned,omitempty"`
 }
 
-type renameInput struct {
+type patchInput struct {
 	ID   string `path:"id" minLength:"1" maxLength:"200"`
-	Body renameBody
+	Body patchBody
 }
 
 func (s *Service) Routes(api *server.Group) {
@@ -67,8 +70,8 @@ func (s *Service) Routes(api *server.Group) {
 	server.Handle(api, "GET /conversations/{id}", "read", func(ctx context.Context, me *server.Caller, in *one) (Conversation, error) {
 		return s.get(ctx, me, in.ID)
 	}, server.Owned)
-	server.Handle(api, "PATCH /conversations/{id}", "write", func(ctx context.Context, me *server.Caller, in *renameInput) (Conversation, error) {
-		return s.rename(ctx, me, in)
+	server.Handle(api, "PATCH /conversations/{id}", "write", func(ctx context.Context, me *server.Caller, in *patchInput) (Conversation, error) {
+		return s.patch(ctx, me, in)
 	}, server.Owned)
 	server.Handle(api, "DELETE /conversations/{id}", "write", func(ctx context.Context, me *server.Caller, in *one) (server.None, error) {
 		return server.None{}, s.remove(ctx, me, in.ID)

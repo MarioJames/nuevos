@@ -14,7 +14,7 @@ import {
   Text,
   toast,
 } from '@lobehub/ui';
-import { MatchSlot, send, useT } from '@nuevos/ui';
+import { MatchSlot, send, useSignal, useT } from '@nuevos/ui';
 import {
   ArrowDown,
   Check,
@@ -22,10 +22,13 @@ import {
   ChevronRight,
   Circle,
   Copy,
+  Download,
   ListChecks,
   LoaderCircle,
   MoreHorizontal,
   Pencil,
+  Pin,
+  PinOff,
   RefreshCw,
   ShieldAlert,
   Trash2,
@@ -35,9 +38,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import useSWR from 'swr';
 
-import { agentChanges, useAgent, createVersion, getConversation, getRun, getRunOptions, postRunInput, refreshChats, type FileRef, type Conversation as ConversationType } from './api';
+import { agentChanges, agentName, useAgent, createVersion, getConversation, getRun, getRunOptions, postRunInput, refreshChats, setPinned, type FileRef, type Conversation as ConversationType } from './api';
 import Composer, { FileChip, fileUrl, type SendInfo } from './Composer';
 import { answersOf, append, firstTextArgument, fold, isSettled, lastUserSeq, previousSeq, toolLabel, type PlanStep, type RawEvent, type Step } from './events';
+import { conversationMarkdown } from './export';
 import { followRun } from './stream';
 
 const styles = createStaticStyles(({ css, cssVar }) => ({
@@ -290,6 +294,8 @@ export default function Conversation() {
   const { id } = useParams();
   const navigate = useNavigate();
   const conv = useSWR(id ? ['chat/conversation', id] : null, () => getConversation(id!));
+  // The title is generated after the first answer; the header follows it.
+  useSignal('chat', () => void conv.mutate());
   const options = useSWR('chat/options', getRunOptions, { shouldRetryOnError: false });
   const runId = conv.data?.run_id;
   const [events, setEvents] = useState<RawEvent[]>([]);
@@ -416,7 +422,7 @@ export default function Conversation() {
     const changed = run.data && (run.data.model !== info.model || (run.data.approve ?? '') !== (info.approve ?? ''));
     // A run keeps its model, so another one needs a new version.
     if (editing || (changed && settled)) {
-      applyConversation(await createVersion(id, { after: editing ? editing.prev : folded.lastSeq, approve: info.approve, files, message: content, model: info.model || undefined }));
+      applyConversation(await createVersion(id, { after: editing ? editing.prev : folded.lastSeq, approve: info.approve, effort: info.effort, files, message: content, model: info.model || undefined }));
       setEditing(undefined);
       return;
     }
@@ -431,6 +437,41 @@ export default function Conversation() {
     setRenaming(false);
     if (!id || !title || title === conv.data?.title) return;
     applyConversation(await send<ConversationType>('PATCH', `/v1/chat/conversations/${id}`, { title }));
+  };
+
+  const assistantName = agent
+    ? agentName(agent, t('agent.default'))
+    : gone
+      ? t('agent.gone')
+      : conv.data?.agent === 'default' || !conv.data
+        ? t('agent.default')
+        : conv.data.agent;
+
+  /** The title of a step as the page shows it, for the Markdown export. */
+  const stepTitle = (step: Step) => {
+    const arg = step.name === 'plugins__change_with_tool' || step.name === 'plugins__use_tool' ? '' : firstTextArgument(step.arguments);
+    return toolName(t, step.name, step.arguments) + (arg ? ` “${arg}”` : '');
+  };
+
+  const togglePin = async () => {
+    if (!id || !conv.data) return;
+    applyConversation(await setPinned(id, !conv.data.pinned));
+  };
+
+  const exportMarkdown = () => {
+    const current = conv.data?.title.trim() || t('export.untitled');
+    // A step that failed or was refused says so, as on the page.
+    const exportLabel = (step: Step) => {
+      const note = step.approval === false ? t('step.refused') : step.state === 'failed' ? t('step.failed') : undefined;
+      return note ? `${stepTitle(step)} — ${note}` : stepTitle(step);
+    };
+    const markdown = conversationMarkdown(conv.data?.title ?? '', t('export.you'), assistantName, folded.items, exportLabel);
+    const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${current.replace(/[\\/:*?"<>|]/g, '-')}.md`;
+    link.click();
+    URL.revokeObjectURL(url);
   };
 
   const remove = () => {
@@ -512,6 +553,13 @@ export default function Conversation() {
           )}
           <DropdownMenu
             items={[
+              {
+                icon: conv.data.pinned ? PinOff : Pin,
+                key: 'pin',
+                label: conv.data.pinned ? t('unpin') : t('pin'),
+                onClick: () => void togglePin().catch(failure),
+              },
+              { icon: Download, key: 'export', label: t('export'), onClick: exportMarkdown },
               {
                 key: 'rename',
                 label: t('rename'),

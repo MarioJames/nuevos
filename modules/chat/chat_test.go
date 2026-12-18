@@ -127,6 +127,31 @@ func (f *fakeNotices) snapshot() ([]module.Notice, []settleCall) {
 	return append([]module.Notice(nil), f.notified...), append([]settleCall(nil), f.settled...)
 }
 
+type modelCall struct {
+	System string
+	User   string
+}
+
+type fakeModels struct {
+	mu     sync.Mutex
+	calls  []modelCall
+	answer string
+	err    error
+}
+
+func (f *fakeModels) Complete(_ context.Context, system, user string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, modelCall{System: system, User: user})
+	return f.answer, f.err
+}
+
+func (f *fakeModels) snapshot() []modelCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]modelCall(nil), f.calls...)
+}
+
 type env struct {
 	t       *testing.T
 	h       *host.Host
@@ -192,6 +217,7 @@ type conv struct {
 	Status    string    `json:"status"`
 	ActiveAt  time.Time `json:"active_at"`
 	CreatedAt time.Time `json:"created_at"`
+	Pinned    bool      `json:"pinned"`
 	Versions  []version `json:"versions"`
 }
 
@@ -286,6 +312,44 @@ func (e *env) drainFacts() {
 	e.t.Fatal("chat facts were not processed")
 }
 
+func (e *env) waitTitle(who, id, want string) conv {
+	e.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	var last string
+	for time.Now().Before(deadline) {
+		code, b := e.do(who, "GET", "/v1/chat/conversations/"+id, "")
+		last = fmt.Sprintf("%d %s", code, b)
+		if code == 200 {
+			var c conv
+			if json.Unmarshal([]byte(b), &c) == nil && c.Title == want {
+				return c
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	e.t.Fatalf("conversation %s did not reach title %q: %s", id, want, last)
+	return conv{}
+}
+
+// drainWork waits until no chat job of the named work is left.
+func (e *env) drainWork(name string) {
+	e.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		var n int
+		if err := e.h.DB.QueryRow(context.Background(), `SELECT count(*) FROM platform.river_job
+			WHERE queue = 'chat' AND args ->> 'name' = $1
+				AND state IN ('available', 'running', 'retryable', 'scheduled')`, name).Scan(&n); err != nil {
+			e.t.Fatal(err)
+		}
+		if n == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	e.t.Fatalf("chat work %q was not processed", name)
+}
+
 func (e *env) count(table, conversationID string) int {
 	e.t.Helper()
 	var n int
@@ -323,6 +387,7 @@ type runRequest struct {
 	Agent    string       `json:"agent"`
 	Model    string       `json:"model"`
 	Approve  string       `json:"approve"`
+	Effort   string       `json:"effort"`
 	Messages []runMessage `json:"messages"`
 	From     *runFrom     `json:"from"`
 }
@@ -831,4 +896,266 @@ func TestSignals(t *testing.T) {
 		t.Fatalf("delete: %d %s", code, b)
 	}
 	l.expect("chat", "ann")
+}
+
+func ids(items []conv) []string {
+	out := make([]string, len(items))
+	for i, c := range items {
+		out[i] = c.ID
+	}
+	return out
+}
+
+func TestPinOrderAndPaging(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.create("ann", `{"agent":"default","message":"One"}`)
+	c2 := e.create("ann", `{"agent":"default","message":"Two"}`)
+	c3 := e.create("ann", `{"agent":"default","message":"Three"}`)
+	c4 := e.create("ann", `{"agent":"default","message":"Four"}`)
+
+	// Pinning is off at first.
+	if _, detail := e.get("ann", c1.ID); detail.Pinned {
+		t.Fatalf("new conversation is pinned: %+v", detail)
+	}
+	// Pin c1, then c2 through the API.
+	for _, c := range []conv{c1, c2} {
+		code, b := e.do("ann", "PATCH", "/v1/chat/conversations/"+c.ID, `{"pinned":true}`)
+		if code != 200 || !strings.Contains(b, `"pinned":true`) {
+			t.Fatalf("pin %s: %d %s", c.ID, code, b)
+		}
+	}
+	// Deterministic times: c2 pinned newest, c1 next; c4 is the most active
+	// overall but stays behind the pinned ones.
+	ctx := context.Background()
+	for _, set := range []struct{ id, sql string }{
+		{c1.ID, `UPDATE chat.conversations SET pinned_at = '2026-01-01 10:00+00', active_at = '2026-01-01 08:00+00' WHERE id = $1`},
+		{c2.ID, `UPDATE chat.conversations SET pinned_at = '2026-01-01 11:00+00', active_at = '2026-01-01 07:00+00' WHERE id = $1`},
+		{c3.ID, `UPDATE chat.conversations SET active_at = '2026-01-01 12:00+00' WHERE id = $1`},
+		{c4.ID, `UPDATE chat.conversations SET active_at = '2026-01-01 13:00+00' WHERE id = $1`},
+	} {
+		if _, err := e.h.DB.Exec(ctx, set.sql, set.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	all := e.list("ann", "")
+	if all.Total != 4 || strings.Join(ids(all.Items), ",") != strings.Join([]string{c2.ID, c1.ID, c4.ID, c3.ID}, ",") {
+		t.Fatalf("order: %+v", ids(all.Items))
+	}
+	if !all.Items[0].Pinned || !all.Items[1].Pinned || all.Items[2].Pinned || all.Items[3].Pinned {
+		t.Fatalf("pinned flags: %+v", all.Items)
+	}
+	// A page that ends inside the pinned ones, one crossing the boundary,
+	// and the rest.
+	for _, page := range []struct {
+		query string
+		want  []string
+	}{
+		{"?page=1&size=2", []string{c2.ID, c1.ID}},
+		{"?page=2&size=2", []string{c4.ID, c3.ID}},
+		{"?page=1&size=3", []string{c2.ID, c1.ID, c4.ID}},
+		{"?page=2&size=3", []string{c3.ID}},
+		{"?page=2&size=1", []string{c1.ID}},
+	} {
+		got := e.list("ann", page.query)
+		if got.Total != 4 || strings.Join(ids(got.Items), ",") != strings.Join(page.want, ",") {
+			t.Errorf("%s: got %v, want %v", page.query, ids(got.Items), page.want)
+		}
+	}
+
+	// Unpinning puts c2 back in activity order.
+	if code, b := e.do("ann", "PATCH", "/v1/chat/conversations/"+c2.ID, `{"pinned":false}`); code != 200 || !strings.Contains(b, `"pinned":false`) {
+		t.Fatalf("unpin: %d %s", code, b)
+	}
+	if _, detail := e.get("ann", c2.ID); detail.Pinned {
+		t.Fatalf("c2 still pinned: %+v", detail)
+	}
+	rest := e.list("ann", "")
+	if strings.Join(ids(rest.Items), ",") != strings.Join([]string{c1.ID, c4.ID, c3.ID, c2.ID}, ",") {
+		t.Fatalf("order after unpin: %+v", ids(rest.Items))
+	}
+}
+
+func TestPatchValidation(t *testing.T) {
+	e := newEnv(t)
+	c := e.create("ann", `{"agent":"default","message":"Hello there"}`)
+
+	for _, body := range []string{`{}`, `{"title":""}`, `{"title":null}`, `{"pinned":null}`} {
+		if code, b := e.do("ann", "PATCH", "/v1/chat/conversations/"+c.ID, body); code != 400 {
+			t.Errorf("%s: %d %s, want 400", body, code, b)
+		}
+	}
+	// Both fields at once.
+	code, b := e.do("ann", "PATCH", "/v1/chat/conversations/"+c.ID, `{"title":"Both changed","pinned":true}`)
+	if code != 200 || !strings.Contains(b, `"title":"Both changed"`) || !strings.Contains(b, `"pinned":true`) {
+		t.Fatalf("both fields: %d %s", code, b)
+	}
+	// Title alone leaves the pin alone.
+	if code, b := e.do("ann", "PATCH", "/v1/chat/conversations/"+c.ID, `{"title":"Title only"}`); code != 200 {
+		t.Fatalf("title only: %d %s", code, b)
+	}
+	if _, detail := e.get("ann", c.ID); detail.Title != "Title only" || !detail.Pinned {
+		t.Fatalf("after title only: %+v", detail)
+	}
+	// Pin alone leaves the title alone.
+	if code, b := e.do("ann", "PATCH", "/v1/chat/conversations/"+c.ID, `{"pinned":false}`); code != 200 {
+		t.Fatalf("pin only: %d %s", code, b)
+	}
+	if _, detail := e.get("ann", c.ID); detail.Title != "Title only" || detail.Pinned {
+		t.Fatalf("after pin only: %+v", detail)
+	}
+	// Somebody else's conversation stays invisible.
+	if code, _ := e.do("bob", "PATCH", "/v1/chat/conversations/"+c.ID, `{"pinned":true}`); code != 404 {
+		t.Errorf("bob pin: %d, want 404", code)
+	}
+	if code, _ := e.do("ann", "PATCH", "/v1/chat/conversations/c_missing", `{"pinned":true}`); code != 404 {
+		t.Errorf("pin missing: %d, want 404", code)
+	}
+}
+
+func TestEffort(t *testing.T) {
+	e := newEnv(t)
+	for _, effort := range []string{"low", "medium", "high"} {
+		before := len(e.runner.startCalls())
+		c := e.create("ann", fmt.Sprintf(`{"agent":"default","message":"think %s","effort":%q}`, effort, effort))
+		calls := e.runner.startCalls()
+		if len(calls) != before+1 {
+			t.Fatalf("%s: %d starts, want %d", effort, len(calls), before+1)
+		}
+		req := decodeRequest(t, calls[len(calls)-1])
+		if req.Effort != effort || calls[len(calls)-1].ID != c.RunID {
+			t.Fatalf("%s: request effort %q: %+v", effort, req.Effort, req)
+		}
+	}
+	// Without effort the field stays out of the request.
+	plain := e.create("ann", `{"agent":"default","message":"plain"}`)
+	calls := e.runner.startCalls()
+	if raw := string(calls[len(calls)-1].Request); strings.Contains(raw, `"effort"`) || calls[len(calls)-1].ID != plain.RunID {
+		t.Fatalf("effort sent without a choice: %s", raw)
+	}
+	// Anything else is refused before a run starts, on create and on a version.
+	before := len(e.runner.startCalls())
+	for _, tc := range []struct{ method, path, body string }{
+		{"POST", "/v1/chat/conversations", `{"agent":"default","message":"x","effort":"extreme"}`},
+		{"POST", "/v1/chat/conversations/" + plain.ID + "/versions", `{"after":1,"message":"x","effort":"max"}`},
+	} {
+		if code, b := e.do("ann", tc.method, tc.path, tc.body); code != 400 {
+			t.Errorf("%s %s: %d %s, want 400", tc.method, tc.path, code, b)
+		}
+	}
+	if got := len(e.runner.startCalls()); got != before {
+		t.Fatalf("refused effort started runs: %d starts, want %d", got, before)
+	}
+	// A version carries its effort as well.
+	code, b := e.do("ann", "POST", "/v1/chat/conversations/"+plain.ID+"/versions", `{"after":1,"message":"again","effort":"low"}`)
+	if code != 200 {
+		t.Fatalf("version with effort: %d %s", code, b)
+	}
+	calls = e.runner.startCalls()
+	if req := decodeRequest(t, calls[len(calls)-1]); req.Effort != "low" {
+		t.Fatalf("version effort %q, want low", req.Effort)
+	}
+}
+
+func TestGeneratedTitle(t *testing.T) {
+	e := newEnv(t)
+	models := &fakeModels{answer: "“Quarterly growth plan.”"}
+	e.h.Offers.Add(models)
+
+	message := "We need a plan to grow subscriptions in the next quarter, please draft one with milestones."
+	c := e.create("ann", fmt.Sprintf(`{"agent":"default","message":%q}`, message))
+	if c.Title != titlePrefix(message) {
+		t.Fatalf("first title %q, want the cut first message", c.Title)
+	}
+	e.fact(module.RunStatus{RunID: c.RunID, Status: "completed", Seq: 1})
+	got := e.waitTitle("ann", c.ID, "Quarterly growth plan")
+	if got.Title != "Quarterly growth plan" {
+		t.Fatalf("generated title: %+v", got)
+	}
+	calls := models.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("model calls: %d, want 1", len(calls))
+	}
+	// The message is quoted, not sent as a question the model would answer.
+	if !strings.Contains(calls[0].System, "Do not answer it") {
+		t.Fatalf("system prompt: %q", calls[0].System)
+	}
+	if want := "<message>\n" + message + "\n</message>"; calls[0].User != want {
+		t.Fatalf("user message: %q, want %q", calls[0].User, want)
+	}
+
+	// A later answer of the first version does not ask again.
+	e.fact(module.RunStatus{RunID: c.RunID, Status: "completed", Seq: 5})
+	e.drainWork("title")
+	if n := len(models.snapshot()); n != 1 {
+		t.Fatalf("model calls after a later answer: %d, want 1", n)
+	}
+
+	// Only the first version generates a title.
+	code, b := e.do("ann", "POST", "/v1/chat/conversations/"+c.ID+"/versions", `{"after":1,"message":"and shorter"}`)
+	if code != 200 {
+		t.Fatalf("second version: %d %s", code, b)
+	}
+	var v2 conv
+	if err := json.Unmarshal([]byte(b), &v2); err != nil {
+		t.Fatal(err)
+	}
+	e.fact(module.RunStatus{RunID: v2.RunID, Status: "completed", Seq: 1})
+	e.drainWork("title")
+	if _, detail := e.get("ann", c.ID); detail.Title != "Quarterly growth plan" {
+		t.Fatalf("second version changed the title: %+v", detail)
+	}
+	if n := len(models.snapshot()); n != 1 {
+		t.Fatalf("model calls after second version: %d, want 1", n)
+	}
+
+	// An empty answer keeps the first title.
+	models.mu.Lock()
+	models.answer = "  \n "
+	models.mu.Unlock()
+	empty := e.create("ann", `{"agent":"default","message":"A plain first message"}`)
+	e.fact(module.RunStatus{RunID: empty.RunID, Status: "completed", Seq: 1})
+	e.drainWork("title")
+	if _, detail := e.get("ann", empty.ID); detail.Title != "A plain first message" {
+		t.Fatalf("empty answer changed the title: %+v", detail)
+	}
+}
+
+// titlePrefix is the first title of a one-line message: the message itself,
+// cut at 60 characters with an ellipsis. All test messages here fit.
+func titlePrefix(message string) string {
+	runes := []rune(message)
+	if len(runes) <= 60 {
+		return message
+	}
+	return string(runes[:59]) + "…"
+}
+
+func TestGeneratedTitleKeepsRenamed(t *testing.T) {
+	e := newEnv(t)
+	models := &fakeModels{answer: "Generated words"}
+	e.h.Offers.Add(models)
+
+	c := e.create("ann", `{"agent":"default","message":"Something to rename"}`)
+	if code, b := e.do("ann", "PATCH", "/v1/chat/conversations/"+c.ID, `{"title":"My own title"}`); code != 200 {
+		t.Fatalf("rename: %d %s", code, b)
+	}
+	e.fact(module.RunStatus{RunID: c.RunID, Status: "completed", Seq: 1})
+	e.drainWork("title")
+	if _, detail := e.get("ann", c.ID); detail.Title != "My own title" {
+		t.Fatalf("renamed title was overwritten: %+v", detail)
+	}
+	if calls := models.snapshot(); len(calls) != 0 {
+		t.Fatalf("model was asked for a renamed conversation: %+v", calls)
+	}
+}
+
+func TestGeneratedTitleWithoutModels(t *testing.T) {
+	e := newEnv(t) // no Models offer
+	c := e.create("ann", `{"agent":"default","message":"Kept as it is"}`)
+	e.fact(module.RunStatus{RunID: c.RunID, Status: "completed", Seq: 1})
+	e.drainWork("title")
+	if _, detail := e.get("ann", c.ID); detail.Title != "Kept as it is" {
+		t.Fatalf("title changed without a model offer: %+v", detail)
+	}
 }

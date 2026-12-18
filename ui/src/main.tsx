@@ -18,6 +18,7 @@ import packaged, { areas } from 'virtual:modules';
 import { api, ApiError, call } from './api';
 import { Frame as FrameLayout, Group, Mark, Row, Side } from './frame';
 import { find, startI18n, useLanguage, useT } from './i18n';
+import { applyTheme, THEME_KEY } from './theme';
 import { ENTRIES, type Entry, Me, Modules, type UiModule } from './sdk';
 import { SidebarSlot } from './slots';
 
@@ -171,10 +172,12 @@ const Root = () => {
   );
 };
 await startI18n();
-// Light or dark, as the system is set.
+// Light or dark, as chosen here or, for `auto`, as the system is set.
 const dark = matchMedia('(prefers-color-scheme: dark)');
-const paint = () => void (document.documentElement.dataset.theme = dark.matches ? 'dark' : 'light');
-paint();
-dark.addEventListener('change', paint);
+applyTheme();
+dark.addEventListener('change', applyTheme);
+addEventListener('storage', (event: StorageEvent) => {
+  if (event.key === THEME_KEY) applyTheme();
+});
 
 createRoot(document.getElementById('root')!).render(<Root />);

@@ -1,11 +1,11 @@
 import { Flexbox, Text } from '@lobehub/ui';
-import { Row, useSignal, useT } from '@nuevos/ui';
-import { Hash, MoreHorizontal } from 'lucide-react';
+import { useSignal, useT } from '@nuevos/ui';
+import { MoreHorizontal } from 'lucide-react';
 import { useState } from 'react';
 import useSWR, { mutate } from 'swr';
 
 import { listConversations } from './api';
-import { PlainRow, WaitDot } from './bits';
+import { ConversationRow, PlainRow } from './bits';
 import { SearchDialog } from './dialog';
 
 /** The newest conversations, in the sidebar. */
@@ -25,9 +25,7 @@ export default function Recent() {
           {t('no.conversations')}
         </Text>
       ) : (
-        (data?.items ?? []).map((c) => (
-          <Row href={`/chat/${c.id}`} icon={Hash} key={c.id} label={c.title} trail={c.status === 'waiting' ? <WaitDot label={t('waiting')} /> : undefined} />
-        ))
+        (data?.items ?? []).map((c) => <ConversationRow c={c} key={c.id} />)
       )}
       <PlainRow icon={MoreHorizontal} label={t('more')} onClick={() => setOpen(true)} />
       <SearchDialog onClose={() => setOpen(false)} open={open} />

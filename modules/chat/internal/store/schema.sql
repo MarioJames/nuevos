@@ -9,10 +9,13 @@ CREATE TABLE chat.conversations (
   run_id text NOT NULL, -- the version that is shown
   active_at timestamptz NOT NULL DEFAULT now(),
   created_at timestamptz NOT NULL DEFAULT now(),
+  pinned_at timestamptz, -- NULL: not pinned
+  auto_title boolean NOT NULL DEFAULT true, -- false once the person renamed it
+  first_message text NOT NULL DEFAULT '', -- the first 2000 characters, for the generated title
   PRIMARY KEY (tenant, id)
 );
 
-CREATE INDEX conversations_list_idx ON chat.conversations (tenant, created_by, active_at DESC);
+CREATE INDEX conversations_list_idx ON chat.conversations (tenant, created_by, pinned_at DESC NULLS LAST, active_at DESC);
 
 CREATE TABLE chat.versions (
   tenant text NOT NULL,

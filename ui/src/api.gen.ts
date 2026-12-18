@@ -633,6 +633,7 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             id: string;
+            pinned: boolean;
             run_id: string;
             status: string;
             title: string;
@@ -641,12 +642,14 @@ export interface components {
         ConversationsConversationBody: {
             agent: string;
             approve?: string;
+            effort?: string;
             files?: string[] | null;
             message: string;
             model?: string;
         };
-        ConversationsRenameBody: {
-            title: string;
+        ConversationsPatchBody: {
+            pinned?: boolean;
+            title?: string;
         };
         ConversationsSwitchBody: {
             run_id: string;
@@ -660,6 +663,7 @@ export interface components {
             /** Format: int64 */
             after: number;
             approve?: string;
+            effort?: string;
             files?: string[] | null;
             message?: string;
             model?: string;
@@ -1313,7 +1317,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ConversationsRenameBody"];
+                "application/json": components["schemas"]["ConversationsPatchBody"];
             };
         };
         responses: {

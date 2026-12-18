@@ -81,5 +81,17 @@
   "step.refused": "你选择了不执行",
   "stopped": "已停止",
   "agent.gone": "已删除的助理",
-  "agent.gone.note": "这个助理已删除，对话内容仍可查看。"
+  "agent.gone.note": "这个助理已删除，对话内容仍可查看。",
+  "pin": "置顶",
+  "unpin": "取消置顶",
+  "pinned": "已置顶",
+  "group.pinned": "已置顶",
+  "export": "导出为 Markdown",
+  "export.you": "你",
+  "export.untitled": "未命名对话",
+  "effort.title": "思考强度越高，回答越周全，但更慢、用量更多",
+  "effort.default": "默认",
+  "effort.low": "低",
+  "effort.medium": "中",
+  "effort.high": "高"
 }

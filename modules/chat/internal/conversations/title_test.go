@@ -26,3 +26,36 @@ func TestTitleOf(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanTitle(t *testing.T) {
+	for _, c := range []struct{ name, answer, want string }{
+		{"plain", "Quarterly report", "Quarterly report"},
+		{"trimmed", "  Quarterly   report  ", "Quarterly report"},
+		{"double quotes", `"Quarterly report"`, "Quarterly report"},
+		{"single quotes", `'Quarterly report'`, "Quarterly report"},
+		{"curly quotes", "“季度报告”", "季度报告"},
+		{"bracket quotes", "「季度报告」", "季度报告"},
+		{"final stop", "Quarterly report.", "Quarterly report"},
+		{"final full stop", "季度报告。", "季度报告"},
+		{"quoted stop", `"季度报告。"`, "季度报告"},
+		{"first line", "First line\nsecond line", "First line"},
+		{"blank lines first", "\n\n  Title here  \nmore", "Title here"},
+		{"empty", "", ""},
+		{"blank", "  \n ", ""},
+		{"quotes only", `""`, ""},
+		{"apostrophe inside", "It's fine.", "It's fine"},
+		{"unmatched quotes kept", `"Quarterly report`, `"Quarterly report`},
+		{"fifty characters", strings.Repeat("中", 60), strings.Repeat("中", 50)},
+	} {
+		got := cleanTitle(c.answer)
+		if got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+		if !utf8.ValidString(got) {
+			t.Errorf("%s: %q is not valid UTF-8", c.name, got)
+		}
+		if len([]rune(got)) > 50 {
+			t.Errorf("%s: %q has %d characters, want at most 50", c.name, got, len([]rune(got)))
+		}
+	}
+}

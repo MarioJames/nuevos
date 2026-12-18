@@ -30,6 +30,7 @@ export interface Conversation {
   agent: string;
   created_at: string;
   id: string;
+  pinned: boolean;
   run_id: string;
   status: string;
   title: string;
@@ -103,9 +104,13 @@ export const postRunInput = (runId: string, body: unknown) => send<unknown>('POS
 export interface NewVersion {
   after: number;
   approve?: string;
+  effort?: string;
   files?: string[];
   message?: string;
   model?: string;
 }
+
+/** Pins a conversation to the top of the lists, or unpins it. */
+export const setPinned = (id: string, pinned: boolean) => send<Conversation>('PATCH', `/v1/chat/conversations/${id}`, { pinned });
 
 export const createVersion = (id: string, body: NewVersion) => send<Conversation>('POST', `/v1/chat/conversations/${id}/versions`, body);

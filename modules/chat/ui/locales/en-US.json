@@ -81,5 +81,17 @@
   "step.refused": "You chose not to run this",
   "stopped": "Stopped",
   "agent.gone": "Deleted assistant",
-  "agent.gone.note": "This assistant was deleted. You can still read the conversation."
+  "agent.gone.note": "This assistant was deleted. You can still read the conversation.",
+  "pin": "Pin to top",
+  "unpin": "Unpin",
+  "pinned": "Pinned",
+  "group.pinned": "Pinned",
+  "export": "Export as Markdown",
+  "export.you": "You",
+  "export.untitled": "Untitled conversation",
+  "effort.title": "Higher thinking effort gives more thorough answers, but is slower and uses more",
+  "effort.default": "Default",
+  "effort.low": "Low",
+  "effort.medium": "Medium",
+  "effort.high": "High"
 }

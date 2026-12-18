@@ -75,6 +75,7 @@ export function FileChip({ file, onRemove }: { file: FileRef; onRemove?: () => v
 
 export interface SendInfo {
   approve?: string;
+  effort?: string;
   files: FileRef[];
   message: string;
   model: string;
@@ -83,6 +84,7 @@ export interface SendInfo {
 /** The choices that a message is sent with. An empty `approve` acts without asking. */
 export interface Settings {
   approve: string;
+  effort?: string;
   model: string;
 }
 
@@ -97,12 +99,17 @@ interface Att {
 
 const MODEL_KEY = 'nuevos-chat-model';
 const APPROVE_KEY = 'nuevos-chat-approve';
+const EFFORT_KEY = 'nuevos.effort';
 const stored = (key: string) => {
   try {
     return localStorage.getItem(key) ?? '';
   } catch {
     return '';
   }
+};
+const storedEffort = () => {
+  const value = stored(EFFORT_KEY);
+  return value === 'low' || value === 'medium' || value === 'high' ? value : '';
 };
 /** Pictures get the size that models look at, so that a long conversation stays small. */
 async function shrink(file: File): Promise<File> {
@@ -185,11 +192,12 @@ export default function Composer({
   const remembered = models.find((m) => m.name === stored(MODEL_KEY))?.name;
   const model = picked.model ?? (settings?.model || remembered || models[0]?.name || '');
   const approve = picked.approve ?? settings?.approve ?? stored(APPROVE_KEY);
+  const effort = picked.effort ?? settings?.effort ?? storedEffort();
   const [atts, setAtts] = useState<Att[]>([]);
   const [busy, setBusy] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
 
-  useEffect(() => setPicked({}), [settings?.model, settings?.approve]);
+  useEffect(() => setPicked({}), [settings?.model, settings?.approve, settings?.effort]);
   useEffect(() => {
     setAtts((files ?? []).map((f) => ({ key: f.id, name: f.name, progress: 100, ref: f, state: 'ready', type: f.type })));
   }, [files]);
@@ -227,6 +235,12 @@ export default function Composer({
     setPicked((p) => ({ ...p, approve: next }));
     store(APPROVE_KEY, next);
   };
+  const chooseEffort = (next: string) => {
+    setPicked((p) => ({ ...p, effort: next }));
+    store(EFFORT_KEY, next);
+  };
+  const effortLabel = (value: string) =>
+    value === 'low' ? t('effort.low') : value === 'medium' ? t('effort.medium') : value === 'high' ? t('effort.high') : t('effort.default');
 
   const send = async () => {
     if (!canSend) return;
@@ -234,6 +248,7 @@ export default function Composer({
     try {
       await onSend({
         approve: approve || undefined,
+        effort: effort || undefined,
         files: ready,
         message: text,
         model,
@@ -332,6 +347,18 @@ export default function Composer({
             )}
           </Flexbox>
           <Flexbox align="center" gap={8} horizontal>
+            <DropdownMenu
+              items={[
+                { key: 'default', label: t('effort.default'), onClick: () => chooseEffort('') },
+                { key: 'low', label: t('effort.low'), onClick: () => chooseEffort('low') },
+                { key: 'medium', label: t('effort.medium'), onClick: () => chooseEffort('medium') },
+                { key: 'high', label: t('effort.high'), onClick: () => chooseEffort('high') },
+              ]}
+            >
+              <Choice title={t('effort.title')}>
+                {effortLabel(effort)} <Icon icon={ChevronDown} size={14} />
+              </Choice>
+            </DropdownMenu>
             <DropdownMenu
               items={
                 models.length
