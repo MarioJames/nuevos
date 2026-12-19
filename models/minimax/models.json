@@ -1,0 +1,16 @@
+{
+  "protocol": "openai-chat",
+  "base_url": "https://api.minimaxi.com/v1",
+  "models": [
+    {"id": "MiniMax-M4", "released": "2026-12-03", "context_window": 1000000, "max_output_tokens": 262144, "images": true},
+    {"id": "MiniMax-M3.1-Flash", "released": "2026-10-19", "context_window": 1000000, "max_output_tokens": 524288, "images": true},
+    {"id": "MiniMax-M3", "released": "2026-06-01", "context_window": 1000000, "max_output_tokens": 524288, "images": true},
+    {"id": "MiniMax-M2.7", "released": "2026-03-18", "context_window": 204800, "max_output_tokens": 131072},
+    {"id": "MiniMax-M2.7-highspeed", "released": "2026-03-18", "context_window": 204800, "max_output_tokens": 131072},
+    {"id": "MiniMax-M2.5", "released": "2026-02-12", "context_window": 204800, "max_output_tokens": 131072},
+    {"id": "MiniMax-M2.5-highspeed", "released": "2026-02-12", "context_window": 204800, "max_output_tokens": 131072},
+    {"id": "M2-her", "released": "2026-01-23", "context_window": 65536, "max_output_tokens": 2048},
+    {"id": "MiniMax-M2.1", "released": "2025-12-23", "context_window": 204800, "max_output_tokens": 131072},
+    {"id": "MiniMax-M2.1-highspeed", "released": "2025-12-23", "context_window": 204800, "max_output_tokens": 131072}
+  ]
+}

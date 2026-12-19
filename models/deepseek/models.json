@@ -1,0 +1,10 @@
+{
+  "protocol": "openai-chat",
+  "base_url": "https://api.deepseek.com/v1",
+  "models": [
+    {"id": "deepseek-flash", "released": "2026-09-10", "context_window": 1000000, "max_output_tokens": 393216, "images": true},
+    {"id": "deepseek-v4-flash-vision-exp", "released": "2026-08-21", "context_window": 1048576, "max_output_tokens": 393216, "images": true},
+    {"id": "deepseek-v4-pro", "released": "2026-08-13", "context_window": 1048576, "max_output_tokens": 393216},
+    {"id": "deepseek-v4-flash", "released": "2026-07-31", "context_window": 1048576, "max_output_tokens": 393216}
+  ]
+}

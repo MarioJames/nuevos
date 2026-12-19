@@ -1,0 +1,12 @@
+{
+  "protocol": "openai-chat",
+  "base_url": "https://api.moonshot.cn/v1",
+  "models": [
+    {"id": "kimi-k3.1-pro", "released": "2026-10-23", "context_window": 1048576, "max_output_tokens": 131072, "images": true},
+    {"id": "kimi-k3.1-pro-highspeed", "released": "2026-10-23", "context_window": 1048576, "max_output_tokens": 131072, "images": true},
+    {"id": "kimi-k3", "released": "2026-07-16", "context_window": 1048576, "max_output_tokens": 131072, "images": true},
+    {"id": "kimi-k2.7-code-highspeed", "released": "2026-06-15", "context_window": 262144, "max_output_tokens": 32768, "images": true},
+    {"id": "kimi-k2.7-code", "released": "2026-06-12", "context_window": 262144, "max_output_tokens": 32768, "images": true},
+    {"id": "kimi-k2.6", "released": "2026-04-20", "context_window": 262144, "max_output_tokens": 32768, "images": true}
+  ]
+}

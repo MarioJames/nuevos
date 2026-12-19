@@ -1,0 +1,13 @@
+{
+  "protocol": "openai-chat",
+  "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+  "models": [
+    {"id": "doubao-seed-2-1-pro-260628", "released": "2026-06-23", "context_window": 256000, "max_output_tokens": 128000, "images": true},
+    {"id": "doubao-seed-2-1-turbo-260628", "released": "2026-06-23", "context_window": 256000, "max_output_tokens": 128000, "images": true},
+    {"id": "doubao-seed-evolving", "released": "2026-06-23", "context_window": 256000, "max_output_tokens": 128000, "images": true},
+    {"id": "doubao-seed-2-0-code-preview-260215", "released": "2026-02-15", "context_window": 256000, "max_output_tokens": 128000, "images": true},
+    {"id": "doubao-seed-2-0-lite-260428", "released": "2026-02-15", "context_window": 256000, "max_output_tokens": 128000, "images": true},
+    {"id": "doubao-seed-2-0-mini-260428", "released": "2026-02-15", "context_window": 256000, "max_output_tokens": 128000, "images": true},
+    {"id": "doubao-seed-2-0-pro-260215", "released": "2026-02-15", "context_window": 256000, "max_output_tokens": 128000, "images": true}
+  ]
+}

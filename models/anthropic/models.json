@@ -1,0 +1,18 @@
+{
+  "protocol": "anthropic",
+  "base_url": "https://api.anthropic.com",
+  "models": [
+    {"id": "claude-fable-5-2", "released": "2026-11-09", "context_window": 1000000, "max_output_tokens": 128000, "images": true},
+    {"id": "claude-haiku-5-5", "released": "2026-10-07", "context_window": 1000000, "max_output_tokens": 128000, "images": true},
+    {"id": "claude-sonnet-5-5", "released": "2026-09-28", "context_window": 1000000, "max_output_tokens": 128000, "images": true},
+    {"id": "claude-opus-5-5", "released": "2026-09-22", "context_window": 1000000, "max_output_tokens": 128000, "images": true},
+    {"id": "claude-fable-5-1", "released": "2026-09-01", "context_window": 1000000, "max_output_tokens": 128000, "images": true},
+    {"id": "claude-opus-5", "released": "2026-07-24", "context_window": 1000000, "max_output_tokens": 128000, "images": true},
+    {"id": "claude-sonnet-5", "released": "2026-06-30", "context_window": 1000000, "max_output_tokens": 128000, "images": true},
+    {"id": "claude-fable-5", "released": "2026-06-09", "context_window": 1000000, "max_output_tokens": 128000, "images": true},
+    {"id": "claude-opus-4-8", "released": "2026-05-28", "context_window": 1000000, "max_output_tokens": 128000, "images": true},
+    {"id": "claude-opus-4-7", "released": "2026-04-16", "context_window": 1000000, "max_output_tokens": 128000, "images": true},
+    {"id": "claude-sonnet-4-6", "released": "2026-02-17", "context_window": 1000000, "max_output_tokens": 64000, "images": true},
+    {"id": "claude-opus-4-6", "released": "2026-02-05", "context_window": 1000000, "max_output_tokens": 128000, "images": true}
+  ]
+}

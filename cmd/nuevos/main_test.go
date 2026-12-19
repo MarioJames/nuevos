@@ -113,7 +113,7 @@ func TestLayout(t *testing.T) {
 		return part[0], part[0]
 	}
 	may := map[string]string{ // who may use which layers besides its own
-		"module": "server", "server": "", "platform": "module server", "engine": "module server platform", "modules": "module server platform", "plugins": "module server", "cmd": "engine modules plugins module server platform",
+		"module": "server", "server": "", "platform": "module server", "engine": "module server platform", "modules": "module server platform", "plugins": "module server", "models": "platform", "cmd": "engine modules plugins models module server platform",
 	}
 	for line := range strings.Lines(string(out)) {
 		pkg, imports, _ := strings.Cut(line, ":")
