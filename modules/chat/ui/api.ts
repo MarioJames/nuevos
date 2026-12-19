@@ -52,10 +52,20 @@ export interface List<T> {
 export interface ModelOption {
   images: boolean;
   name: string;
+  protocol?: string;
+}
+
+export interface ProgramOption {
+  asks?: boolean;
+  auth?: string[];
+  name: string;
+  protocols?: string[];
+  title: string;
 }
 
 export interface RunOptions {
   models: ModelOption[];
+  programs?: ProgramOption[];
   toolsets: string[];
 }
 
@@ -95,15 +105,9 @@ export const useAgent = (id?: string) => {
 /** The built-in agent has no name of its own; the caller passes its text. */
 export const agentName = (agent: Agent, fallback: string) => (agent.id === 'default' ? fallback : agent.name || fallback);
 
-const programNames: Record<string, string> = {
-  antigravity: 'Antigravity',
-  codex: 'Codex',
-  'claude-code': 'Claude Code',
-  opencode: 'OpenCode',
-};
-
-/** The name of a coding program as people know it. */
-export const programName = (program?: string) => programNames[program ?? ''] ?? program ?? '';
+/** The name of a coding program as people know it, from the run options. Falls back to the raw name. */
+export const programName = (program?: string, programs?: ProgramOption[]) =>
+  programs?.find((p) => p.name === program)?.title ?? program ?? '';
 
 /** Whether "ask before changes" applies: the assistant can use plugins or runs a program on a computer. */
 export const agentChanges = (agent: Agent | undefined, toolsets: string[] | undefined) =>

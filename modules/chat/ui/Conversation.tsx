@@ -38,7 +38,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import useSWR from 'swr';
 
-import { agentChanges, agentName, programName, useAgent, createVersion, getConversation, getRun, getRunOptions, postRunInput, refreshChats, setPinned, type FileRef, type Conversation as ConversationType } from './api';
+import { agentChanges, agentName, programName, useAgent, createVersion, getConversation, getRun, getRunOptions, postRunInput, refreshChats, setPinned, type FileRef, type ProgramOption, type Conversation as ConversationType } from './api';
 import Composer, { FileChip, fileUrl, type SendInfo } from './Composer';
 import ActionReceipt from './ActionReceipt';
 import { answersOf, append, externalSummary, firstTextArgument, fold, isSettled, lastUserSeq, parseActionReceipt, previousSeq, stripActionProtocol, toolLabel, type PlanStep, type RawEvent, type Step } from './events';
@@ -313,13 +313,13 @@ function AskDone({ step }: { step: Step }) {
   ));
 }
 
-function ApprovalCard({ external, onDecide, program, step, t }: { external?: boolean; onDecide: (approved: boolean) => Promise<void>; program?: string; step: Step; t: T }) {
+function ApprovalCard({ external, onDecide, program, programs, step, t }: { external?: boolean; onDecide: (approved: boolean) => Promise<void>; program?: string; programs?: ProgramOption[]; step: Step; t: T }) {
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState<boolean | undefined>(undefined);
   // Everything it will be called with, so that nobody agrees to something unseen.
   const args = pretty(step.arguments || '{}');
   const summary = external ? externalSummary(step.name, step.arguments) : undefined;
-  const who = programName(program);
+  const who = programName(program, programs);
   const title = !summary
     ? t('approval.title')
     : summary.kind === 'command'
@@ -791,6 +791,7 @@ export default function Conversation() {
                     key={s.callId}
                     onDecide={(approved) => postRunInput(runId!, { approvals: [{ call_id: s.callId, approved }] }).then(() => undefined)}
                     program={program}
+                    programs={options.data?.programs}
                     step={s}
                     t={t}
                   />

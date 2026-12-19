@@ -12,17 +12,19 @@ type Agent = Schemas['AgentsAgent'];
 type Device = Schemas['DevicesDevice'];
 type External = NonNullable<Agent['external']>;
 
-interface Options {
-  models: { images: boolean; name: string; protocol?: string }[];
-  toolsets: string[];
+interface Program {
+  asks?: boolean;
+  auth?: string[];
+  name: string;
+  protocols?: string[];
+  title: string;
 }
 
-const programs = [
-  { label: 'Claude Code', value: 'claude-code' },
-  { label: 'Codex', value: 'codex' },
-  { label: 'OpenCode', value: 'opencode' },
-  { label: 'Antigravity', value: 'antigravity' },
-];
+interface Options {
+  models: { images: boolean; name: string; protocol?: string }[];
+  programs?: Program[];
+  toolsets: string[];
+}
 
 interface Plugin {
   enabled: boolean;
@@ -43,6 +45,7 @@ function Form({ agent }: { agent?: Agent }) {
   const pluginList = useSWR(canReadPlugins ? '/v1/plugins/items' : null, () => get<{ items: Plugin[] }>('/v1/plugins/items'), { shouldRetryOnError: false });
   const knowledgeList = useSWR(canReadKnowledge ? '/v1/knowledge/collections' : null, () => call(api.GET('/v1/knowledge/collections')), { shouldRetryOnError: false });
   const models = options.data?.models ?? [];
+  const programs = options.data?.programs ?? [];
   const toolsets = options.data?.toolsets ?? [];
 
   const isNew = !agent;
@@ -68,11 +71,25 @@ function Form({ agent }: { agent?: Agent }) {
   const [questions, setQuestions] = useState<string[]>(agent?.questions?.length ? [...agent.questions] : readOnly ? [] : ['']);
   // The external setting is kept while the person looks at the other mode.
   const [mode, setMode] = useState<'device' | 'server'>(agent?.external ? 'device' : 'server');
-  const [external, setExternal] = useState<External>(agent?.external ?? { auth: 'subscription', device: '', dir: '', program: 'claude-code' });
+  const [external, setExternal] = useState<External>(agent?.external ?? { auth: 'subscription', device: '', dir: '', program: '' });
   const canReadDevices = useCan('devices:read');
   const devices = useSWR(mode === 'device' && canReadDevices ? '/v1/devices/items' : null, () => call(api.GET('/v1/devices/items')), { shouldRetryOnError: false });
   const deviceItems: Device[] = devices.data?.items ?? [];
   const patchExternal = (patch: Partial<External>) => setExternal((e) => ({ ...e, ...patch }));
+
+  // A new external setting starts with the first program the server offers.
+  // An agent whose stored program is not offered keeps it, shown by its raw name.
+  const programValue = external.program || programs[0]?.name || '';
+  const currentProgram = programs.find((p) => p.name === programValue);
+  const programOptions = [
+    ...programs.map((p) => ({ label: p.title, value: p.name })),
+    ...(programValue && !currentProgram ? [{ label: programValue, value: programValue }] : []),
+  ];
+  const unknownProgram = Boolean(programValue) && !currentProgram;
+  const noApiAuth = !currentProgram?.auth?.includes('api');
+  const programTitle = currentProgram?.title ?? programValue;
+  // Offer running on a computer only when the server offers programs, or this agent already runs that way.
+  const canRunOnDevice = programs.length > 0 || Boolean(agent?.external);
 
   const onToolsets = toolsetsOn ?? (isNew || fixed ? toolsets : []);
   const all = pluginList.data?.items ?? [];
@@ -138,7 +155,7 @@ function Form({ agent }: { agent?: Agent }) {
                   device: external.device,
                   dir: external.dir.trim(),
                   ...(external.auth === 'api' ? { model: (external.model ?? '').trim() } : {}),
-                  program: external.program,
+                  program: programValue,
                 }
               : undefined,
             instructions,
@@ -167,7 +184,7 @@ function Form({ agent }: { agent?: Agent }) {
     ...(model && !models.some((m) => m.name === model) ? [{ label: model, value: model }] : []),
   ];
 
-  const externalModels = modelsForProgram(models, external.program);
+  const externalModels = modelsForProgram(models, currentProgram);
   const externalModelChoices = [
     ...externalModels.map((m) => ({ label: m.name, value: m.name })),
     ...(external.model && !externalModels.some((m) => m.name === external.model) ? [{ label: external.model, value: external.model }] : []),
@@ -181,8 +198,9 @@ function Form({ agent }: { agent?: Agent }) {
   // A program keeps a model only if it can speak to it.
   const onProgram = (program: string) => {
     setExternal((e) => {
-      const auth = program === 'antigravity' && e.auth === 'api' ? 'subscription' : e.auth;
-      const keep = auth === 'api' && modelsForProgram(models, program).some((m) => m.name === e.model);
+      const next = programs.find((p) => p.name === program);
+      const auth = !next?.auth?.includes('api') && e.auth === 'api' ? 'subscription' : e.auth;
+      const keep = auth === 'api' && modelsForProgram(models, next).some((m) => m.name === e.model);
       return { ...e, auth, model: keep ? e.model : '', program };
     });
   };
@@ -291,7 +309,7 @@ function Form({ agent }: { agent?: Agent }) {
               onChange={(value) => setMode(value as 'device' | 'server')}
               options={[
                 { label: t('external.mode.server'), value: 'server' },
-                { label: t('external.mode.device'), value: 'device' },
+                ...(canRunOnDevice ? [{ label: t('external.mode.device'), value: 'device' }] : []),
               ]}
               value={mode}
             />
@@ -301,9 +319,10 @@ function Form({ agent }: { agent?: Agent }) {
                   disabled={readOnly}
                   label={t('external.program')}
                   onChange={(value) => onProgram(value as string)}
-                  options={programs}
-                  value={external.program}
+                  options={programOptions}
+                  value={programValue || undefined}
                 />
+                {unknownProgram && <Text type="danger">{t('external.program.unavailable', { program: programTitle })}</Text>}
                 {devices.error ? (
                   <Text type="danger">{t('external.device.failed')}</Text>
                 ) : deviceItems.length === 0 ? (
@@ -349,8 +368,8 @@ function Form({ agent }: { agent?: Agent }) {
                   options={[
                     { label: t('external.account.subscription'), value: 'subscription' },
                     {
-                      description: external.program === 'antigravity' ? t('external.account.antigravity') : undefined,
-                      disabled: external.program === 'antigravity',
+                      description: noApiAuth && !unknownProgram ? t('external.account.subscription_only', { program: programTitle }) : undefined,
+                      disabled: noApiAuth,
                       label: t('external.account.api'),
                       value: 'api',
                     },
@@ -377,7 +396,7 @@ function Form({ agent }: { agent?: Agent }) {
 
                 <Text type="secondary">
                   {t('external.note')}
-                  {external.program === 'antigravity' && t('external.note.antigravity')}
+                  {currentProgram?.asks === false && t('external.note.follows_program', { program: programTitle })}
                 </Text>
               </Flexbox>
             )}
