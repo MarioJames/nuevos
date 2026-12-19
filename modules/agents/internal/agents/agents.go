@@ -42,7 +42,7 @@ type Agent struct {
 // instead of on a model of nuevos. Its device belongs to the agent's creator,
 // which is why only the creator may use the agent.
 type External struct {
-	Program string `json:"program" doc:"claude-code, codex, opencode or antigravity"`
+	Program string `json:"program" doc:"a program from /v1/runs/options"`
 	Device  string `json:"device" doc:"a paired computer of the creator"`
 	Dir     string `json:"dir" doc:"absolute or starting with ~"`
 	Auth    string `json:"auth" doc:"subscription or api"`
@@ -249,8 +249,9 @@ type cleaned struct {
 	external                               *External
 }
 
-// cleanExternal checks the shape of the external setting. Whether the device
-// and the model exist is checked when a run starts.
+// cleanExternal checks the shape of the external setting. Which programs exist,
+// which auth and model protocol they accept, and whether the device exists are
+// checked by the engine.
 func cleanExternal(e *External) (*External, error) {
 	if e == nil {
 		return nil, nil
@@ -262,11 +263,6 @@ func cleanExternal(e *External) (*External, error) {
 		Auth:    strings.TrimSpace(e.Auth),
 		Model:   strings.TrimSpace(e.Model),
 	}
-	switch out.Program {
-	case module.ProgramClaudeCode, module.ProgramCodex, module.ProgramOpenCode, module.ProgramAntigravity:
-	default:
-		return nil, server.Invalid("external.program must be claude-code, codex, opencode or antigravity")
-	}
 	if out.Device == "" {
 		return nil, server.Invalid("external.device must not be empty")
 	}
@@ -277,9 +273,6 @@ func cleanExternal(e *External) (*External, error) {
 	case module.AuthSubscription, module.AuthAPI:
 	default:
 		return nil, server.Invalid("external.auth must be subscription or api")
-	}
-	if out.Program == module.ProgramAntigravity && out.Auth != module.AuthSubscription {
-		return nil, server.Invalid("antigravity can only use the account signed in on the computer")
 	}
 	if out.Auth == module.AuthAPI && out.Model == "" {
 		return nil, server.Invalid("external.model is required with auth api")
@@ -366,6 +359,7 @@ type runCheck struct {
 	Model    string         `json:"model,omitempty"`
 	System   string         `json:"system,omitempty"`
 	Toolsets map[string]any `json:"toolsets,omitempty"`
+	External *External      `json:"external,omitempty"`
 	Messages []checkMessage `json:"messages"`
 }
 
@@ -404,6 +398,13 @@ func toolsetsOf(names, plugins, collections []string) map[string]any {
 
 func checkRequest(c cleaned) json.RawMessage {
 	r := runCheck{Messages: []checkMessage{{Role: "user", Content: "check"}}}
+	if c.external != nil {
+		// Model, system and toolsets do not apply to an external agent, and the
+		// engine refuses them alongside external.
+		r.External = c.external
+		b, _ := json.Marshal(r)
+		return b
+	}
 	if c.model != "" {
 		r.Model = c.model
 	}
@@ -454,14 +455,12 @@ func (s *Service) put(ctx context.Context, me *server.Caller, in *putAgent) (Age
 	if c.external != nil && creator == "" {
 		return Agent{}, server.Invalid("an assistant that runs on a computer must belong to a person")
 	}
-	if c.external == nil { // model and toolsets do not apply to an external agent
-		runner, ok := s.runner()
-		if !ok {
-			return Agent{}, errors.New("runs are not available")
-		}
-		if err := runner.Check(ctx, by, checkRequest(c)); err != nil {
-			return Agent{}, err
-		}
+	runner, ok := s.runner()
+	if !ok {
+		return Agent{}, errors.New("runs are not available")
+	}
+	if err := runner.Check(ctx, by, checkRequest(c)); err != nil {
+		return Agent{}, err
 	}
 	tag, err := s.DB.Exec(ctx, `
 		INSERT INTO agents.agents AS a (tenant, id, created_by, name, color, description, instructions, model, toolsets, plugins, questions, collections, external)

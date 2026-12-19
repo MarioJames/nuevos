@@ -27,6 +27,7 @@ import (
 // truncates what is returned while an instance is stopped in a test.
 type fakeExternal struct {
 	mu         sync.Mutex
+	programs   []module.ExternalProgram
 	scripts    [][]module.ExternalEvent
 	turns      map[string][]module.ExternalEvent
 	begins     []fakeBegin
@@ -34,6 +35,15 @@ type fakeExternal struct {
 	cancels    []string
 	eventAfter []int64
 	holdAfter  int64
+}
+
+func defaultFakePrograms() []module.ExternalProgram {
+	return []module.ExternalProgram{
+		{Name: "claude-code", Title: "Claude Code", Auth: []string{module.AuthSubscription, module.AuthAPI}, Protocols: []string{"anthropic"}, Asks: true},
+		{Name: "codex", Title: "Codex", Auth: []string{module.AuthSubscription, module.AuthAPI}, Protocols: []string{"responses"}, Asks: true},
+		{Name: "opencode", Title: "OpenCode", Auth: []string{module.AuthSubscription, module.AuthAPI}, Protocols: []string{"anthropic", "chat", "responses"}, Asks: true},
+		{Name: "antigravity", Title: "Antigravity", Auth: []string{module.AuthSubscription}, Protocols: []string{}, Asks: false},
+	}
 }
 
 type fakeBegin struct {
@@ -47,9 +57,15 @@ type fakeDecide struct {
 }
 
 func newFakeExternal(scripts ...[]module.ExternalEvent) *fakeExternal {
-	f := &fakeExternal{turns: map[string][]module.ExternalEvent{}}
+	f := &fakeExternal{programs: defaultFakePrograms(), turns: map[string][]module.ExternalEvent{}}
 	f.scripts = append(f.scripts, scripts...)
 	return f
+}
+
+func (f *fakeExternal) Programs() []module.ExternalProgram {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]module.ExternalProgram(nil), f.programs...)
 }
 
 func (f *fakeExternal) addScript(events ...module.ExternalEvent) {
@@ -512,15 +528,15 @@ func TestExternalValidation(t *testing.T) {
 	ext := func(s string) string { return `"external":` + s }
 	sub := ext(`{"program":"claude-code","device":"dev1","dir":"/tmp/w","auth":"subscription"}`)
 	cases := []struct{ name, body, want string }{
-		{"unknown program", `{` + msg + `,` + ext(`{"program":"emacs","device":"d","dir":"/w","auth":"subscription"}`) + `}`, "external.program"},
+		{"unknown program", `{` + msg + `,` + ext(`{"program":"emacs","device":"d","dir":"/w","auth":"subscription"}`) + `}`, `external.program \"emacs\" is not one of claude-code, codex, opencode, antigravity`},
 		{"device empty", `{` + msg + `,` + ext(`{"program":"codex","device":"","dir":"/w","auth":"subscription"}`) + `}`, "external.device"},
 		{"dir empty", `{` + msg + `,` + ext(`{"program":"codex","device":"d","dir":"  ","auth":"subscription"}`) + `}`, "external.dir"},
 		{"auth unknown", `{` + msg + `,` + ext(`{"program":"codex","device":"d","dir":"/w","auth":"oauth"}`) + `}`, "external.auth"},
-		{"antigravity api", `{` + msg + `,` + ext(`{"program":"antigravity","device":"d","dir":"/w","auth":"api","model":"anthm"}`) + `}`, "antigravity only supports subscription"},
+		{"antigravity api", `{` + msg + `,` + ext(`{"program":"antigravity","device":"d","dir":"/w","auth":"api","model":"anthm"}`) + `}`, "external.auth: Antigravity only supports subscription"},
 		{"api without model", `{` + msg + `,` + ext(`{"program":"claude-code","device":"d","dir":"/w","auth":"api"}`) + `}`, "external.model is required"},
 		{"api unknown model", `{` + msg + `,` + ext(`{"program":"claude-code","device":"d","dir":"/w","auth":"api","model":"nope"}`) + `}`, "is not configured"},
-		{"claude needs anthropic", `{` + msg + `,` + ext(`{"program":"claude-code","device":"d","dir":"/w","auth":"api","model":"chatm"}`) + `}`, "needs anthropic"},
-		{"codex needs responses", `{` + msg + `,` + ext(`{"program":"codex","device":"d","dir":"/w","auth":"api","model":"anthm"}`) + `}`, "needs responses"},
+		{"claude needs anthropic", `{` + msg + `,` + ext(`{"program":"claude-code","device":"d","dir":"/w","auth":"api","model":"chatm"}`) + `}`, `external.model \"chatm\" uses chat, but claude-code needs anthropic`},
+		{"codex needs responses", `{` + msg + `,` + ext(`{"program":"codex","device":"d","dir":"/w","auth":"api","model":"anthm"}`) + `}`, `external.model \"anthm\" uses anthropic, but codex needs responses`},
 		{"subscription with model", `{` + msg + `,` + ext(`{"program":"codex","device":"d","dir":"/w","auth":"subscription","model":"respm"}`) + `}`, "only for auth api"},
 		{"with tools", `{` + msg + `,"tools":[{"name":"t","parameters":{"type":"object"}}],` + sub + `}`, "takes no tools"},
 		{"with toolsets", `{` + msg + `,"toolsets":{"runs":{}},` + sub + `}`, "takes no tools"},
@@ -539,12 +555,38 @@ func TestExternalValidation(t *testing.T) {
 		t.Fatalf("refused runs began turns: %+v", got)
 	}
 
-	// Fitting api combinations are accepted and reach the device.
+	// Multiple declared protocols are joined with commas and "or" before the last.
+	two := newFakeExternal()
+	two.programs = []module.ExternalProgram{
+		{Name: "custom", Title: "Custom", Auth: []string{module.AuthAPI}, Protocols: []string{"anthropic", "chat"}, Asks: true},
+	}
+	cTwo := extClient(t, two)
+	if code, b := cTwo.do("POST", "/v1/runs", `{`+msg+`,`+ext(`{"program":"custom","device":"d","dir":"/w","auth":"api","model":"respm"}`)+`}`); code != http.StatusBadRequest || !strings.Contains(string(b), `external.model \"respm\" uses responses, but custom needs anthropic or chat`) {
+		t.Errorf("multi protocol error: %d %s", code, b)
+	}
+	if code, b := cTwo.do("POST", "/v1/runs", `{`+msg+`,`+ext(`{"program":"custom","device":"d","dir":"/w","auth":"subscription"}`)+`}`); code != http.StatusBadRequest || !strings.Contains(string(b), "external.auth: Custom only supports api") {
+		t.Errorf("auth not offered error: %d %s", code, b)
+	}
+	three := newFakeExternal()
+	three.programs = []module.ExternalProgram{
+		{Name: "custom3", Title: "Custom 3", Auth: []string{module.AuthAPI}, Protocols: []string{"anthropic", "chat", "other"}, Asks: true},
+	}
+	cThree := extClient(t, three)
+	if code, b := cThree.do("POST", "/v1/runs", `{`+msg+`,`+ext(`{"program":"custom3","device":"d","dir":"/w","auth":"api","model":"respm"}`)+`}`); code != http.StatusBadRequest || !strings.Contains(string(b), `external.model \"respm\" uses responses, but custom3 needs anthropic, chat or other`) {
+		t.Errorf("three protocol error: %d %s", code, b)
+	}
+
+	// Fitting combinations for all four programs are accepted and reach the device.
 	for _, tc := range []struct{ name, body string }{
+		{"claude subscription", `{` + msg + `,` + ext(`{"program":"claude-code","device":"d","dir":"/w","auth":"subscription"}`) + `}`},
 		{"claude anthropic", `{` + msg + `,` + ext(`{"program":"claude-code","device":"d","dir":"/w","auth":"api","model":"anthm"}`) + `}`},
+		{"codex subscription", `{` + msg + `,` + ext(`{"program":"codex","device":"d","dir":"/w","auth":"subscription"}`) + `}`},
 		{"codex responses", `{` + msg + `,` + ext(`{"program":"codex","device":"d","dir":"/w","auth":"api","model":"respm"}`) + `}`},
+		{"opencode subscription", `{` + msg + `,` + ext(`{"program":"opencode","device":"d","dir":"/w","auth":"subscription"}`) + `}`},
 		{"opencode chat", `{` + msg + `,` + ext(`{"program":"opencode","device":"d","dir":"/w","auth":"api","model":"chatm"}`) + `}`},
 		{"opencode anthropic", `{` + msg + `,` + ext(`{"program":"opencode","device":"d","dir":"/w","auth":"api","model":"anthm"}`) + `}`},
+		{"opencode responses", `{` + msg + `,` + ext(`{"program":"opencode","device":"d","dir":"/w","auth":"api","model":"respm"}`) + `}`},
+		{"antigravity subscription", `{` + msg + `,` + ext(`{"program":"antigravity","device":"d","dir":"/w","auth":"subscription"}`) + `}`},
 	} {
 		fake.addScript(doneEv(1, "ok", 1, 0, 1))
 		code, b := c.do("POST", "/v1/runs", tc.body)
@@ -591,7 +633,32 @@ func TestExternalInputWithFilesIsRejected(t *testing.T) {
 	}
 }
 
-func TestExternalOptionsShowProtocol(t *testing.T) {
+func TestExternalCheckViaRunner(t *testing.T) {
+	offers := &module.Offers{}
+	offers.Add(newFakeExternal())
+	newExternalInstance(t, testdb.New(t), offers)
+	runner, ok := module.Find[module.Runner](offers)
+	if !ok {
+		t.Fatal("engine did not offer module.Runner")
+	}
+	by := server.Identity{Tenant: "tenant-a"}
+	for _, tc := range []struct{ name, req, want string }{
+		{"unknown program", `{"external":{"program":"emacs","device":"d","dir":"/w","auth":"subscription"},"messages":[{"role":"user","content":"check"}]}`, `external.program "emacs" is not one of claude-code, codex, opencode, antigravity`},
+		{"antigravity api", `{"external":{"program":"antigravity","device":"d","dir":"/w","auth":"api","model":"anthm"},"messages":[{"role":"user","content":"check"}]}`, "external.auth: Antigravity only supports subscription"},
+		{"wrong wire format", `{"external":{"program":"claude-code","device":"d","dir":"/w","auth":"api","model":"chatm"},"messages":[{"role":"user","content":"check"}]}`, `external.model "chatm" uses chat, but claude-code needs anthropic`},
+	} {
+		err := runner.Check(context.Background(), by, json.RawMessage(tc.req))
+		se, ok := err.(*server.Error)
+		if !ok || se.Status != http.StatusBadRequest || se.Detail.Message != tc.want {
+			t.Errorf("%s: got %v, want 400 %q", tc.name, err, tc.want)
+		}
+	}
+	if err := runner.Check(context.Background(), by, json.RawMessage(`{"external":{"program":"claude-code","device":"d","dir":"/w","auth":"api","model":"anthm"},"messages":[{"role":"user","content":"check"}]}`)); err != nil {
+		t.Errorf("valid external check failed: %v", err)
+	}
+}
+
+func TestExternalOptionsShowProtocolAndPrograms(t *testing.T) {
 	c := extClient(t, newFakeExternal())
 	code, b := c.do("GET", "/v1/runs/options", "")
 	if code != http.StatusOK {
@@ -601,9 +668,17 @@ func TestExternalOptionsShowProtocol(t *testing.T) {
 		`"name":"anthm","images":false,"effort":"","protocol":"anthropic"`,
 		`"name":"chatm","images":false,"effort":"","protocol":"chat"`,
 		`"name":"respm","images":false,"effort":"","protocol":"responses"`,
+		`"programs":[{"name":"claude-code","title":"Claude Code","auth":["subscription","api"],"protocols":["anthropic"],"asks":true},{"name":"codex","title":"Codex","auth":["subscription","api"],"protocols":["responses"],"asks":true},{"name":"opencode","title":"OpenCode","auth":["subscription","api"],"protocols":["anthropic","chat","responses"],"asks":true},{"name":"antigravity","title":"Antigravity","auth":["subscription"],"protocols":[],"asks":false}]`,
 	} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("options %s, want containing %s", b, want)
 		}
+	}
+
+	// Without an offered External, programs is [] rather than null.
+	noExt := newExternalInstance(t, testdb.New(t), &module.Offers{})
+	code, b = noExt.do("GET", "/v1/runs/options", "")
+	if code != http.StatusOK || !strings.Contains(string(b), `"programs":[]`) {
+		t.Fatalf("options without external: %d %s, want containing \"programs\":[]", code, b)
 	}
 }

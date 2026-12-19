@@ -1042,6 +1042,7 @@ components:
       required:
         - models
         - toolsets
+        - programs
       properties:
         models:
           type: array
@@ -1073,6 +1074,43 @@ components:
           type: array
           items:
             type: string
+        programs:
+          type: array
+          description: External coding programs this deployment can run on a paired device, empty when none is enabled.
+          items:
+            $ref: '#/components/schemas/ExternalProgram'
+    ExternalProgram:
+      type: object
+      additionalProperties: false
+      description: Coding program that an external run can drive on a paired device.
+      required:
+        - name
+        - title
+        - auth
+        - protocols
+        - asks
+      properties:
+        name:
+          type: string
+        title:
+          type: string
+        auth:
+          type: array
+          items:
+            type: string
+            enum:
+              - subscription
+              - api
+        protocols:
+          type: array
+          items:
+            type: string
+            enum:
+              - anthropic
+              - chat
+              - responses
+        asks:
+          type: boolean
     ToolDefinition:
       type: object
       additionalProperties: false

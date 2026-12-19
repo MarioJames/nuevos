@@ -211,10 +211,27 @@ type Agents interface {
 	Agent(ctx context.Context, by server.Identity, id string) (json.RawMessage, error)
 }
 
+// ExternalProgram is a coding program that an External can run.
+type ExternalProgram struct {
+	Name  string `json:"name"`  // as ExternalTurn.Program names it
+	Title string `json:"title"` // as people know it, such as "Claude Code"
+	// Auth lists how the program can reach a model: AuthSubscription, AuthAPI.
+	Auth []string `json:"auth"`
+	// Protocols lists the wire formats of nuevos models the program can use
+	// with AuthAPI: "anthropic", "chat", "responses". Empty without AuthAPI.
+	Protocols []string `json:"protocols"`
+	// Asks says that the program asks before it changes something when
+	// ExternalTurn.Ask is set. Without it the program follows its own settings.
+	Asks bool `json:"asks"`
+}
+
 // External runs coding programs (Claude Code, Codex, OpenCode, Antigravity) on
 // a person's own devices, one turn of a conversation at a time. The module
 // devices offers it; the engine drives a run with it when the agent says so.
 type External interface {
+	// Programs lists the coding programs this External can run. The list is
+	// static and safe to call often.
+	Programs() []ExternalProgram
 	// Begin starts one turn on the device. The caller chooses id, which makes
 	// Begin repeatable: a second Begin with the same id starts nothing. The
 	// device must belong to by.Subject, else a *server.Error 404. An offline
@@ -232,13 +249,8 @@ type External interface {
 	Cancel(ctx context.Context, by server.Identity, id string) error
 }
 
-// Programs an external turn can run, and how it reaches a model.
+// How an external turn reaches a model.
 const (
-	ProgramClaudeCode  = "claude-code"
-	ProgramCodex       = "codex"
-	ProgramOpenCode    = "opencode"
-	ProgramAntigravity = "antigravity"
-
 	AuthSubscription = "subscription" // the program's own sign-in on the device
 	AuthAPI          = "api"          // a model of nuevos, through the relay
 )

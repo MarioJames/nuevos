@@ -372,7 +372,7 @@ func TestAccess(t *testing.T) {
 		}
 	}
 	if code, b := c.do("GET", "/v1/runs/options", ""); code != http.StatusOK || strings.TrimSpace(string(b)) !=
-		`{"models":[{"name":"m","images":false,"effort":"medium","protocol":"chat"},{"name":"early","images":false,"effort":"","protocol":"chat"},{"name":"roomy","images":false,"effort":"","protocol":"chat"},{"name":"sees","images":true,"effort":"","protocol":"chat"},{"name":"small","images":false,"effort":"high","protocol":"chat"}],"toolsets":["runs"]}` {
+		`{"models":[{"name":"m","images":false,"effort":"medium","protocol":"chat"},{"name":"early","images":false,"effort":"","protocol":"chat"},{"name":"roomy","images":false,"effort":"","protocol":"chat"},{"name":"sees","images":true,"effort":"","protocol":"chat"},{"name":"small","images":false,"effort":"high","protocol":"chat"}],"programs":[],"toolsets":["runs"]}` {
 		t.Errorf("options: %d %s", code, b)
 	}
 	for _, header := range []string{"", "Bearer ", "Bearer wrong"} {

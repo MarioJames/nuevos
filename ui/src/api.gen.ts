@@ -702,7 +702,7 @@ export interface components {
             dir: string;
             /** @description a model of runs, with auth api only */
             model?: string;
-            /** @description claude-code, codex, opencode or antigravity */
+            /** @description a program from /v1/runs/options */
             program: string;
         };
         AllowPermissionsBody: {

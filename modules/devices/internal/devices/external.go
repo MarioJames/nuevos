@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,8 +48,59 @@ const (
 	maxAgentCode    = 128
 )
 
+// Coding programs this module can run on a paired device.
+const (
+	programClaudeCode  = "claude-code"
+	programCodex       = "codex"
+	programOpenCode    = "opencode"
+	programAntigravity = "antigravity"
+)
+
+var externalPrograms = []module.ExternalProgram{
+	{
+		Name:      programClaudeCode,
+		Title:     "Claude Code",
+		Auth:      []string{module.AuthSubscription, module.AuthAPI},
+		Protocols: []string{"anthropic"},
+		Asks:      true,
+	},
+	{
+		Name:      programCodex,
+		Title:     "Codex",
+		Auth:      []string{module.AuthSubscription, module.AuthAPI},
+		Protocols: []string{"responses"},
+		Asks:      true,
+	},
+	{
+		Name:      programOpenCode,
+		Title:     "OpenCode",
+		Auth:      []string{module.AuthSubscription, module.AuthAPI},
+		Protocols: []string{"anthropic", "chat", "responses"},
+		Asks:      true,
+	},
+	{
+		Name:      programAntigravity,
+		Title:     "Antigravity",
+		Auth:      []string{module.AuthSubscription},
+		Protocols: []string{},
+		Asks:      false,
+	},
+}
+
 // Compile-time check that the service offers module.External.
 var _ module.External = (*Service)(nil)
+
+// Programs lists the coding programs this module can run on a device.
+// It returns copies so callers cannot change the declared table.
+func (*Service) Programs() []module.ExternalProgram {
+	out := make([]module.ExternalProgram, len(externalPrograms))
+	for i, p := range externalPrograms {
+		p.Auth = slices.Clone(p.Auth)
+		p.Protocols = slices.Clone(p.Protocols)
+		out[i] = p
+	}
+	return out
+}
 
 // cancelTimeout is how long a cancelled turn may stay open before the
 // server ends it itself.

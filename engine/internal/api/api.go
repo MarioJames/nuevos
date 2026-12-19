@@ -134,7 +134,17 @@ func (s *service) options(w http.ResponseWriter, _ *http.Request, who *server.Ri
 			models = append(models, m)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"models": models, "toolsets": slices.Sorted(maps.Keys(s.engine.Toolsets))})
+	programs := []module.ExternalProgram{}
+	if offer, ok := s.externalOffer(); ok {
+		if list := offer.Programs(); len(list) > 0 {
+			programs = list
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"models":   models,
+		"toolsets": slices.Sorted(maps.Keys(s.engine.Toolsets)),
+		"programs": programs,
+	})
 }
 
 type createRequest struct {
@@ -233,14 +243,41 @@ func (s *service) read(ctx context.Context, by server.Identity, body []byte) (*c
 	return &q, nil
 }
 
+func (s *service) externalOffer() (module.External, bool) {
+	if s.offers == nil {
+		return s.engine.ExternalOffer()
+	}
+	return module.Find[module.External](s.offers)
+}
+
+func joinOr(items []string) string {
+	switch len(items) {
+	case 0:
+		return ""
+	case 1:
+		return items[0]
+	default:
+		return strings.Join(items[:len(items)-1], ", ") + " or " + items[len(items)-1]
+	}
+}
+
 // validateExternal checks an external agent of a request against what this
 // server offers and which model protocols its program can use.
 func (s *service) validateExternal(ext *run.External) error {
-	switch ext.Program {
-	case module.ProgramClaudeCode, module.ProgramCodex, module.ProgramOpenCode, module.ProgramAntigravity:
-	default:
-		return fmt.Errorf("external.program %q is not one of claude-code, codex, opencode, antigravity", ext.Program)
+	offer, ok := s.externalOffer()
+	if !ok {
+		return errors.New("external agents are not available on this server")
 	}
+	programs := offer.Programs()
+	idx := slices.IndexFunc(programs, func(p module.ExternalProgram) bool { return p.Name == ext.Program })
+	if idx < 0 {
+		names := make([]string, len(programs))
+		for i, p := range programs {
+			names[i] = p.Name
+		}
+		return fmt.Errorf("external.program %q is not one of %s", ext.Program, strings.Join(names, ", "))
+	}
+	prog := programs[idx]
 	if strings.TrimSpace(ext.Device) == "" {
 		return errors.New("external.device is required")
 	}
@@ -252,8 +289,8 @@ func (s *service) validateExternal(ext *run.External) error {
 	default:
 		return fmt.Errorf("external.auth %q is not one of subscription, api", ext.Auth)
 	}
-	if ext.Program == module.ProgramAntigravity && ext.Auth == module.AuthAPI {
-		return errors.New("external.auth: antigravity only supports subscription")
+	if !slices.Contains(prog.Auth, ext.Auth) {
+		return fmt.Errorf("external.auth: %s only supports %s", prog.Title, joinOr(prog.Auth))
 	}
 	if ext.Auth == module.AuthAPI {
 		if ext.Model == "" {
@@ -264,27 +301,11 @@ func (s *service) validateExternal(ext *run.External) error {
 			return fmt.Errorf("external.model %q is not configured", ext.Model)
 		}
 		proto := model.Protocol.Wire()
-		needs := map[string]string{
-			module.ProgramClaudeCode: "anthropic",
-			module.ProgramCodex:      "responses",
-		}
-		if need, only := needs[ext.Program]; only && proto != need {
-			return fmt.Errorf("external.model %q uses %s, but %s needs %s", ext.Model, proto, ext.Program, need)
-		}
-		if ext.Program == module.ProgramOpenCode && proto != "anthropic" && proto != "chat" && proto != "responses" {
-			return fmt.Errorf("external.model %q uses %s, but opencode needs anthropic, chat or responses", ext.Model, proto)
+		if !slices.Contains(prog.Protocols, proto) {
+			return fmt.Errorf("external.model %q uses %s, but %s needs %s", ext.Model, proto, prog.Name, joinOr(prog.Protocols))
 		}
 	} else if ext.Model != "" {
 		return errors.New("external.model is only for auth api, not for subscription")
-	}
-	if s.offers == nil {
-		if _, ok := s.engine.ExternalOffer(); !ok {
-			return errors.New("external agents are not available on this server")
-		}
-		return nil
-	}
-	if _, ok := module.Find[module.External](s.offers); !ok {
-		return errors.New("external agents are not available on this server")
 	}
 	return nil
 }

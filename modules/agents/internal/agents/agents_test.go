@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -33,9 +34,41 @@ func (r *fakeRunner) Check(_ context.Context, _ server.Identity, request json.Ra
 	r.mu.Unlock()
 	var q struct {
 		Model    string         `json:"model"`
+		System   string         `json:"system"`
 		Toolsets map[string]any `json:"toolsets"`
+		External *External      `json:"external"`
 	}
 	_ = json.Unmarshal(request, &q)
+	if q.External != nil {
+		if q.System != "" || len(q.Toolsets) > 0 {
+			return server.Invalid("external: an external agent takes no tools, toolsets, system or effort")
+		}
+		programs := []module.ExternalProgram{
+			{Name: "claude-code", Title: "Claude Code", Auth: []string{module.AuthSubscription, module.AuthAPI}, Protocols: []string{"anthropic"}, Asks: true},
+			{Name: "codex", Title: "Codex", Auth: []string{module.AuthSubscription, module.AuthAPI}, Protocols: []string{"responses"}, Asks: true},
+			{Name: "opencode", Title: "OpenCode", Auth: []string{module.AuthSubscription, module.AuthAPI}, Protocols: []string{"anthropic", "chat", "responses"}, Asks: true},
+			{Name: "antigravity", Title: "Antigravity", Auth: []string{module.AuthSubscription}, Protocols: []string{}, Asks: false},
+		}
+		i := slices.IndexFunc(programs, func(p module.ExternalProgram) bool { return p.Name == q.External.Program })
+		if i < 0 {
+			return server.Invalid(fmt.Sprintf("external.program %q is not one of claude-code, codex, opencode, antigravity", q.External.Program))
+		}
+		p := programs[i]
+		if !slices.Contains(p.Auth, q.External.Auth) {
+			return server.Invalid(fmt.Sprintf("external.auth: %s only supports %s", p.Title, strings.Join(p.Auth, " or ")))
+		}
+		if q.External.Auth == module.AuthAPI {
+			wires := map[string]string{"m1": "anthropic", "m_chat": "chat", "m_resp": "responses"}
+			wire, ok := wires[q.External.Model]
+			if !ok {
+				return server.Invalid(fmt.Sprintf("external.model %q is not configured", q.External.Model))
+			}
+			if !slices.Contains(p.Protocols, wire) {
+				return server.Invalid(fmt.Sprintf("external.model %q uses %s, but %s needs %s", q.External.Model, wire, p.Name, strings.Join(p.Protocols, " or ")))
+			}
+		}
+		return nil
+	}
 	if q.Model == "bad-model" {
 		return server.Invalid(`model "bad-model" is not configured`)
 	}
@@ -756,8 +789,7 @@ func TestExternalAgents(t *testing.T) {
 		t.Fatalf("normal: %d %s", code, raw)
 	}
 
-	// Create an external agent. Its model and toolsets stay stored but are not checked.
-	checked := runner.checked()
+	// Create an external agent. Its model and toolsets stay stored, and Check receives only external.
 	body := validBody("On my computer")
 	body["external"] = externalOf("claude-code", "subscription", "")
 	code, raw := do(t, base, "PUT", "/v1/agents/items/a_ext", "ann", bodyOf(t, body))
@@ -771,8 +803,8 @@ func TestExternalAgents(t *testing.T) {
 	if a.Model != "m1" || len(a.Toolsets) != 2 || len(a.Plugins) != 1 {
 		t.Fatalf("external agent lost its other values: %+v", a)
 	}
-	if after := runner.checked(); after != checked {
-		t.Errorf("an external agent was checked as a model run: %s", after)
+	if got := runner.checked(); got != `{"external":{"program":"claude-code","device":"d_1","dir":"~/code","auth":"subscription"},"messages":[{"role":"user","content":"check"}]}` {
+		t.Errorf("external check request: %s", got)
 	}
 	if !strings.Contains(raw, `"external":{"program":"claude-code","device":"d_1","dir":"~/code","auth":"subscription"}`) {
 		t.Errorf("external JSON: %s", raw)
@@ -886,8 +918,10 @@ func TestExternalAgents(t *testing.T) {
 		externalOf("opencode", "subscription", ""),
 		externalOf("antigravity", "subscription", ""),
 		externalOf("claude-code", "api", "m1"),
-		externalOf("codex", "api", "m1"),
+		externalOf("codex", "api", "m_resp"),
 		externalOf("opencode", "api", "m1"),
+		externalOf("opencode", "api", "m_chat"),
+		externalOf("opencode", "api", "m_resp"),
 	}
 	for i, e := range valid {
 		b := validBody("Good")
@@ -897,25 +931,33 @@ func TestExternalAgents(t *testing.T) {
 		}
 	}
 	bad := []struct {
-		name string
-		mut  func(map[string]any)
+		name      string
+		mut       func(map[string]any)
+		want      string
+		viaEngine bool
 	}{
-		{"unknown program", func(e map[string]any) { e["program"] = "vim" }},
-		{"empty device", func(e map[string]any) { e["device"] = "  " }},
-		{"empty dir", func(e map[string]any) { e["dir"] = "" }},
-		{"relative dir", func(e map[string]any) { e["dir"] = "code/project" }},
-		{"unknown auth", func(e map[string]any) { e["auth"] = "token" }},
-		{"antigravity with api", func(e map[string]any) { e["program"] = "antigravity"; e["auth"] = "api"; e["model"] = "m1" }},
-		{"api without model", func(e map[string]any) { e["auth"] = "api"; e["model"] = " " }},
-		{"subscription with model", func(e map[string]any) { e["auth"] = "subscription"; e["model"] = "m1" }},
+		{"unknown program", func(e map[string]any) { e["program"] = "vim" }, `external.program \"vim\" is not one of claude-code, codex, opencode, antigravity`, true},
+		{"empty device", func(e map[string]any) { e["device"] = "  " }, "external.device must not be empty", false},
+		{"empty dir", func(e map[string]any) { e["dir"] = "" }, "external.dir must be an absolute path or start with ~", false},
+		{"relative dir", func(e map[string]any) { e["dir"] = "code/project" }, "external.dir must be an absolute path or start with ~", false},
+		{"unknown auth", func(e map[string]any) { e["auth"] = "token" }, "external.auth must be subscription or api", false},
+		{"antigravity with api", func(e map[string]any) { e["program"] = "antigravity"; e["auth"] = "api"; e["model"] = "m1" }, "external.auth: Antigravity only supports subscription", true},
+		{"claude with chat model", func(e map[string]any) { e["program"] = "claude-code"; e["auth"] = "api"; e["model"] = "m_chat" }, `external.model \"m_chat\" uses chat, but claude-code needs anthropic`, true},
+		{"codex with anthropic model", func(e map[string]any) { e["program"] = "codex"; e["auth"] = "api"; e["model"] = "m1" }, `external.model \"m1\" uses anthropic, but codex needs responses`, true},
+		{"api without model", func(e map[string]any) { e["auth"] = "api"; e["model"] = " " }, "external.model is required with auth api", false},
+		{"subscription with model", func(e map[string]any) { e["auth"] = "subscription"; e["model"] = "m1" }, "external.model is only allowed with auth api", false},
 	}
 	for _, c := range bad {
 		e := externalOf("claude-code", "subscription", "")
 		c.mut(e)
 		b := validBody("Bad")
 		b["external"] = e
-		if code, raw := do(t, base, "PUT", "/v1/agents/items/a_badext", "ann", bodyOf(t, b)); code != 400 {
-			t.Errorf("%s: %d %s, want 400", c.name, code, raw)
+		code, raw := do(t, base, "PUT", "/v1/agents/items/a_badext", "ann", bodyOf(t, b))
+		if code != 400 || !strings.Contains(raw, c.want) {
+			t.Errorf("%s: %d %s, want 400 containing %q", c.name, code, raw, c.want)
+		}
+		if c.viaEngine && !strings.Contains(runner.checked(), `"external":`) {
+			t.Errorf("%s: check request did not carry external: %s", c.name, runner.checked())
 		}
 	}
 	if code, _ := do(t, base, "GET", "/v1/agents/items/a_badext", "ann", ""); code != 404 {

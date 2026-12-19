@@ -25,6 +25,8 @@ type scriptedExternal struct {
 	begins  []module.ExternalTurn
 }
 
+func (f *scriptedExternal) Programs() []module.ExternalProgram { return nil }
+
 func (f *scriptedExternal) Begin(_ context.Context, _ server.Identity, id string, turn module.ExternalTurn) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -106,7 +108,7 @@ func TestExternalAPIUsageComesFromRelay(t *testing.T) {
 		Model:   "anthm",
 		Approve: "changes",
 		External: &External{
-			Program: module.ProgramClaudeCode, Device: "dev1", Dir: "/tmp/w",
+			Program: "claude-code", Device: "dev1", Dir: "/tmp/w",
 			Auth: module.AuthAPI, Model: "anthm",
 		},
 		MaxTurns: 10,
@@ -173,9 +175,9 @@ func TestExternalErrorKeepsTheProgramMessageOnce(t *testing.T) {
 	by := server.Identity{Tenant: "tenant-a", Subject: "ann"}
 	cfg := Config{
 		By:    by,
-		Model: module.ProgramClaudeCode,
+		Model: "claude-code",
 		External: &External{
-			Program: module.ProgramClaudeCode, Device: "dev1", Dir: "/tmp/w", Auth: module.AuthSubscription,
+			Program: "claude-code", Device: "dev1", Dir: "/tmp/w", Auth: module.AuthSubscription,
 		},
 		MaxTurns: 10,
 	}

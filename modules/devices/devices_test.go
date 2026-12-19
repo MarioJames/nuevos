@@ -997,7 +997,7 @@ func (e *env) identity(who string) server.Identity {
 
 func agentTurnFor(device string) module.ExternalTurn {
 	return module.ExternalTurn{
-		Program: module.ProgramClaudeCode,
+		Program: "claude-code",
 		Device:  device,
 		Dir:     "/tmp",
 		Message: "Reply with the word ok",

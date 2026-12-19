@@ -46,7 +46,7 @@ func TestRelayForStoresHashAndKeepsCounters(t *testing.T) {
 	cfg := Config{
 		By:       server.Identity{Tenant: "tenant-a", Subject: "alice"},
 		Model:    "claude",
-		External: &External{Program: module.ProgramClaudeCode, Auth: module.AuthAPI, Model: "claude"},
+		External: &External{Program: "claude-code", Auth: module.AuthAPI, Model: "claude"},
 	}
 	relay, err := engine.relayFor(ctx, "run_relay", cfg)
 	if err != nil {
@@ -125,7 +125,7 @@ func TestRelayForStoresHashAndKeepsCounters(t *testing.T) {
 			got, err := engine.relayFor(ctx, id, Config{
 				By:       cfg.By,
 				Model:    tc.model,
-				External: &External{Program: module.ProgramClaudeCode, Auth: module.AuthAPI, Model: tc.model},
+				External: &External{Program: "claude-code", Auth: module.AuthAPI, Model: tc.model},
 			})
 			if err != nil {
 				t.Fatal(err)
