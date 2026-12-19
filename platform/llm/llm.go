@@ -1,6 +1,8 @@
 // Package llm defines what the runtime needs from a model provider and streams
 // requests over HTTP. Wire formats live behind Protocol: OpenAI chat is here,
-// the others are in subpackages.
+// the others are in subpackages. Providers that differ from a wire format
+// embed its protocol, change what differs and register under their own name;
+// see registry.go and the packages under models/.
 package llm
 
 import (
@@ -13,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -44,6 +47,10 @@ type Model struct {
 	// MaxConcurrent limits the requests in flight to this model in one
 	// process; further calls wait. 0 means no limit.
 	MaxConcurrent int
+	// Extra is appended to the body of every request: members of a JSON object
+	// without its braces, each with a comma in front, as Field renders them.
+	// It holds what the settings add for a provider that no field here covers.
+	Extra []byte
 }
 
 type Tool struct {
@@ -121,9 +128,28 @@ type HTTPRequest struct {
 	Body   [][]byte
 }
 
+// Wire formats. Every protocol speaks one of them, also when a provider
+// changed details of it.
+const (
+	WireChat      = "chat"
+	WireResponses = "responses"
+	WireAnthropic = "anthropic"
+)
+
+// Efforts are the values of Model.Effort besides "". A protocol sends the
+// nearest one its provider knows and never fails over one of them.
+var Efforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
+
 // Protocol translates between the runtime and one provider wire format.
 // Implementations are stateless and safe for concurrent use.
 type Protocol interface {
+	// Wire names the wire format: WireChat, WireResponses or WireAnthropic.
+	// Programs that bring their own client reach the model in this format.
+	Wire() string
+	// Check reports what in the settings of m this protocol cannot honour,
+	// such as a way of thinking the provider does not have. It runs when the
+	// settings are read, never during a run.
+	Check(m Model) error
 	Encode(m Message) Encoded
 	EncodeTools(tools []Tool) []byte
 	Build(m Model, r Request) HTTPRequest
@@ -155,6 +181,23 @@ func (e *StreamError) Error() string { return "model stream error: " + e.Body }
 
 // ErrIdle means the provider kept the connection open without sending data.
 var ErrIdle = errors.New("model sent no data for 5 minutes")
+
+// Field renders one more member for a request body: ,"name":value.
+func Field(name string, value any) []byte {
+	return slices.Concat([]byte{','}, MustJSON(name), []byte{':'}, MustJSON(value))
+}
+
+// Add puts members, as Field renders them, at the end of the body object. A
+// protocol that embeds another one adds what its provider wants this way.
+func (r *HTTPRequest) Add(members ...[]byte) {
+	n := len(r.Body) - 1
+	if n < 0 || len(r.Body[n]) == 0 {
+		return
+	}
+	// The stored parts may be shared, so the brace is cut off, not overwritten.
+	r.Body = append(slices.Clone(r.Body[:n]), r.Body[n][:len(r.Body[n])-1])
+	r.Body = append(append(r.Body, members...), []byte{'}'})
+}
 
 // MustJSON encodes values whose types cannot fail to marshal.
 func MustJSON(v any) []byte {
@@ -230,6 +273,9 @@ func (c *Client) Stream(ctx context.Context, m Model, r Request, onText func(str
 
 func (c *Client) stream(ctx context.Context, m Model, r Request, idle *time.Timer, onText func(string)) (Reply, error) {
 	out := m.Protocol.Build(m, r)
+	if len(m.Extra) > 0 {
+		out.Add(m.Extra)
+	}
 	newBody := func() (io.ReadCloser, error) {
 		readers := make([]io.Reader, len(out.Body))
 		for i, p := range out.Body {

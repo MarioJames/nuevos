@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
-	"github.com/MarioJames/nuevos/engine/internal/llm/anthropic"
-	"github.com/MarioJames/nuevos/engine/internal/llm/responses"
 	"github.com/MarioJames/nuevos/engine/internal/store"
 	"github.com/MarioJames/nuevos/module"
+	"github.com/MarioJames/nuevos/platform/llm"
+	"github.com/MarioJames/nuevos/platform/llm/anthropic"
+	"github.com/MarioJames/nuevos/platform/llm/responses"
 	"github.com/MarioJames/nuevos/platform/testdb"
 	"github.com/MarioJames/nuevos/server"
 )

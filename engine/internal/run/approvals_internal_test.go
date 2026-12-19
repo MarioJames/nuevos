@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
-	"github.com/MarioJames/nuevos/engine/internal/llm/anthropic"
-	"github.com/MarioJames/nuevos/engine/internal/llm/responses"
 	"github.com/MarioJames/nuevos/engine/internal/store"
+	"github.com/MarioJames/nuevos/platform/llm"
+	"github.com/MarioJames/nuevos/platform/llm/anthropic"
+	"github.com/MarioJames/nuevos/platform/llm/responses"
 )
 
 // newApprovalTestSession builds a session whose config has one free server

@@ -9,28 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
-	"github.com/MarioJames/nuevos/engine/internal/llm/anthropic"
-	"github.com/MarioJames/nuevos/engine/internal/llm/responses"
 	"github.com/MarioJames/nuevos/engine/internal/store"
 	"github.com/MarioJames/nuevos/module"
+	"github.com/MarioJames/nuevos/platform/llm"
 	"github.com/MarioJames/nuevos/server"
 )
-
-// ProtocolName is the short name of a model's protocol, as an external
-// program and the relay use it. It is "" for a protocol not configured here.
-func ProtocolName(p llm.Protocol) string {
-	switch p.(type) {
-	case anthropic.Messages:
-		return "anthropic"
-	case responses.Responses:
-		return "responses"
-	case llm.Chat:
-		return "chat"
-	default:
-		return ""
-	}
-}
 
 // ExternalOffer finds the module that runs programs on devices, when the
 // devices module is on.

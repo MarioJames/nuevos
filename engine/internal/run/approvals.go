@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
 	"github.com/MarioJames/nuevos/engine/internal/store"
+	"github.com/MarioJames/nuevos/platform/llm"
 )
 
 // A call that waits for an approval holds its place in the history while the

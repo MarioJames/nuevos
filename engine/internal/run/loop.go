@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
 	"github.com/MarioJames/nuevos/engine/internal/store"
+	"github.com/MarioJames/nuevos/platform/llm"
 )
 
 var (

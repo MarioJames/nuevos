@@ -39,7 +39,7 @@ func (e *Engine) relayFor(ctx context.Context, runID string, cfg Config) (*modul
 	}, hash[:]); err != nil {
 		return nil, err
 	}
-	protocol := ProtocolName(model.Protocol)
+	protocol := model.Protocol.Wire()
 	base := "/v1/runs/relay/openai"
 	if protocol == "anthropic" {
 		base = "/v1/runs/relay/anthropic"

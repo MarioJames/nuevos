@@ -9,9 +9,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
 	"github.com/MarioJames/nuevos/engine/internal/store"
 	"github.com/MarioJames/nuevos/module"
+	"github.com/MarioJames/nuevos/platform/llm"
 )
 
 const (

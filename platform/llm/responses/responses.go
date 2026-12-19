@@ -9,11 +9,23 @@ import (
 	"io"
 	"strconv"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
+	"github.com/MarioJames/nuevos/platform/llm"
 )
 
 // Responses speaks the OpenAI Responses API.
 type Responses struct{}
+
+func init() { llm.Register("openai-responses", Responses{}) }
+
+func (Responses) Wire() string { return llm.WireResponses }
+
+// Check refuses thinking: the format has effort only.
+func (Responses) Check(m llm.Model) error {
+	if m.Thinking != "" {
+		return errors.New("thinking is not a setting of this protocol")
+	}
+	return nil
+}
 
 var _ llm.Protocol = Responses{}
 

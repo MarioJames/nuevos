@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
+	"github.com/MarioJames/nuevos/platform/llm"
 )
 
 func TestChatBuildEffort(t *testing.T) {

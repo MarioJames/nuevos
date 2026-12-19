@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
+	"github.com/MarioJames/nuevos/platform/llm"
 )
 
 func writeOK(w http.ResponseWriter) {

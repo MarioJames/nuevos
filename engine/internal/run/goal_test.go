@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
 	"github.com/MarioJames/nuevos/engine/internal/store"
+	"github.com/MarioJames/nuevos/platform/llm"
 )
 
 func TestWantsDeliverable(t *testing.T) {

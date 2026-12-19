@@ -11,13 +11,19 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
+	"github.com/MarioJames/nuevos/platform/llm"
 )
 
 var _ llm.Protocol = Messages{}
 
 // Messages speaks the Anthropic Messages format.
 type Messages struct{}
+
+func init() { llm.Register("anthropic", Messages{}) }
+
+func (Messages) Wire() string { return llm.WireAnthropic }
+
+func (Messages) Check(llm.Model) error { return nil }
 
 type cacheControl struct {
 	Type string `json:"type"`

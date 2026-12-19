@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
-	"github.com/MarioJames/nuevos/engine/internal/llm/responses"
+	"github.com/MarioJames/nuevos/platform/llm"
+	"github.com/MarioJames/nuevos/platform/llm/responses"
 )
 
 var proto = responses.Responses{}

@@ -10,8 +10,25 @@ import (
 	"strings"
 )
 
-// Chat speaks the OpenAI chat completions format.
-type Chat struct{}
+// Chat speaks the OpenAI chat completions format. The zero value is the
+// format as OpenAI defines it; the fields turn on what providers added.
+type Chat struct {
+	// Reasoning reads the thinking text that providers send as
+	// reasoning_content and sends it back with the assistant message it came
+	// with. Such providers want the field on every assistant message once
+	// thinking is on, so one without thinking text gets an empty one.
+	Reasoning bool
+}
+
+func (Chat) Wire() string { return WireChat }
+
+// Check refuses thinking: the format itself has no switch for it.
+func (Chat) Check(m Model) error {
+	if m.Thinking != "" {
+		return errors.New("thinking is not a setting of this protocol")
+	}
+	return nil
+}
 
 type wireFunction struct {
 	Name      string `json:"name"`
@@ -28,6 +45,7 @@ type wireCall struct {
 type wireMessage struct {
 	Role       string     `json:"role"`
 	Content    any        `json:"content"` // text, or []wirePart
+	Reasoning  *string    `json:"reasoning_content,omitempty"`
 	ToolCalls  []wireCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 }
@@ -42,8 +60,13 @@ type wireURL struct {
 	URL string `json:"url"`
 }
 
-func (Chat) Encode(m Message) Encoded {
+func (c Chat) Encode(m Message) Encoded {
 	w := wireMessage{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
+	if c.Reasoning && m.Role == "assistant" {
+		var text string
+		_ = json.Unmarshal(m.Replay, &text) // Replay is the thinking text as a JSON string
+		w.Reasoning = &text
+	}
 	for _, c := range m.ToolCalls {
 		w.ToolCalls = append(w.ToolCalls, wireCall{ID: c.ID, Type: "function", Function: wireFunction{c.Name, c.Arguments}})
 	}
@@ -109,6 +132,7 @@ type chatChunk struct {
 	Choices []struct {
 		Delta struct {
 			Content   string     `json:"content"`
+			Reasoning string     `json:"reasoning_content"`
 			ToolCalls []wireCall `json:"tool_calls"`
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
@@ -122,10 +146,10 @@ type chatChunk struct {
 	} `json:"usage"`
 }
 
-func (Chat) Parse(events *Events, onText func(string)) (Reply, error) {
+func (c Chat) Parse(events *Events, onText func(string)) (Reply, error) {
 	var reply Reply
-	var text strings.Builder
-	var calls callBuilder
+	var text, reasoning strings.Builder
+	var calls Calls
 	for {
 		data, err := events.Next()
 		if errors.Is(err, io.EOF) {
@@ -134,23 +158,26 @@ func (Chat) Parse(events *Events, onText func(string)) (Reply, error) {
 		if err != nil {
 			return Reply{}, err
 		}
-		var c chatChunk
-		if err := json.Unmarshal(data, &c); err != nil {
+		var chunk chatChunk
+		if err := json.Unmarshal(data, &chunk); err != nil {
 			return Reply{}, fmt.Errorf("decode model stream: %w", err)
 		}
-		if len(c.Error) > 0 && string(c.Error) != "null" {
-			return Reply{}, &StreamError{fmt.Sprintf("%.2048s", c.Error)}
+		if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
+			return Reply{}, &StreamError{fmt.Sprintf("%.2048s", chunk.Error)}
 		}
-		if c.Usage != nil {
-			reply.Usage = Usage{c.Usage.PromptTokens, c.Usage.PromptTokensDetails.CachedTokens, c.Usage.CompletionTokens}
+		if chunk.Usage != nil {
+			reply.Usage = Usage{chunk.Usage.PromptTokens, chunk.Usage.PromptTokensDetails.CachedTokens, chunk.Usage.CompletionTokens}
 		}
-		for _, choice := range c.Choices {
+		for _, choice := range chunk.Choices {
 			if s := choice.Delta.Content; s != "" {
 				text.WriteString(s)
 				onText(s)
 			}
+			if c.Reasoning {
+				reasoning.WriteString(choice.Delta.Reasoning)
+			}
 			for _, d := range choice.Delta.ToolCalls {
-				calls.add(d)
+				calls.Add(d.Index, d.ID, d.Function.Name, d.Function.Arguments)
 			}
 			if choice.FinishReason != "" {
 				reply.FinishReason = choice.FinishReason
@@ -161,13 +188,17 @@ func (Chat) Parse(events *Events, onText func(string)) (Reply, error) {
 	if reply.FinishReason == "" {
 		return Reply{}, fmt.Errorf("read model stream: %w", io.ErrUnexpectedEOF)
 	}
-	reply.Content, reply.ToolCalls = text.String(), calls.done()
+	reply.Content, reply.ToolCalls = text.String(), calls.Done()
+	if reasoning.Len() > 0 {
+		reply.Replay = MustJSON(reasoning.String())
+	}
 	return reply, nil
 }
 
-// callBuilder joins tool call fragments. Arguments arrive split over many
-// chunks, and some providers send several calls under the same index.
-type callBuilder struct {
+// Calls joins the fragments of tool calls in a chat stream. Arguments arrive
+// split over many chunks, and some providers send several calls under the
+// same index. A protocol that reads the stream itself uses it too.
+type Calls struct {
 	calls []*pendingCall
 	byIdx map[int]*pendingCall
 }
@@ -177,26 +208,29 @@ type pendingCall struct {
 	args     strings.Builder
 }
 
-func (b *callBuilder) add(d wireCall) {
-	cur := b.byIdx[d.Index]
-	if cur == nil || (d.ID != "" && cur.id != "" && d.ID != cur.id) {
+// Add takes one fragment: the index of the call in the answer and whatever
+// of its id, name and arguments the chunk carries.
+func (b *Calls) Add(index int, id, name, arguments string) {
+	cur := b.byIdx[index]
+	if cur == nil || (id != "" && cur.id != "" && id != cur.id) {
 		cur = &pendingCall{}
 		b.calls = append(b.calls, cur)
 		if b.byIdx == nil {
 			b.byIdx = map[int]*pendingCall{}
 		}
-		b.byIdx[d.Index] = cur
+		b.byIdx[index] = cur
 	}
-	if d.ID != "" {
-		cur.id = d.ID
+	if id != "" {
+		cur.id = id
 	}
-	if d.Function.Name != "" {
-		cur.name = d.Function.Name
+	if name != "" {
+		cur.name = name
 	}
-	cur.args.WriteString(d.Function.Arguments)
+	cur.args.WriteString(arguments)
 }
 
-func (b *callBuilder) done() []ToolCall {
+// Done returns the calls in the order they began.
+func (b *Calls) Done() []ToolCall {
 	var out []ToolCall
 	seen := map[string]bool{"": true}
 	for _, c := range b.calls {

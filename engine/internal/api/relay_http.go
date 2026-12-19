@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
 	"github.com/MarioJames/nuevos/engine/internal/run"
 	"github.com/MarioJames/nuevos/engine/internal/store"
+	"github.com/MarioJames/nuevos/platform/llm"
 )
 
 var relayClient = &http.Client{}
@@ -94,7 +94,7 @@ func (s *service) relayAuthorize(w http.ResponseWriter, r *http.Request, family,
 		relayError(w, family, http.StatusBadRequest, "invalid_request_error", "invalid_request", fmt.Sprintf("model %q is not configured", row.Model))
 		return store.Relay{}, llm.Model{}, false
 	}
-	protocol := run.ProtocolName(model.Protocol)
+	protocol := model.Protocol.Wire()
 	fits := protocol == want
 	if want == "openai" {
 		fits = protocol != "anthropic"

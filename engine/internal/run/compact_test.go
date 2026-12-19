@@ -11,10 +11,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
-	"github.com/MarioJames/nuevos/engine/internal/llm/anthropic"
-	"github.com/MarioJames/nuevos/engine/internal/llm/responses"
 	"github.com/MarioJames/nuevos/engine/internal/store"
+	"github.com/MarioJames/nuevos/platform/llm"
+	"github.com/MarioJames/nuevos/platform/llm/anthropic"
+	"github.com/MarioJames/nuevos/platform/llm/responses"
 )
 
 // sizedEntries builds entries of the given token estimates. An entry's

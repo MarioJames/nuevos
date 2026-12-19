@@ -19,10 +19,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
 	"github.com/MarioJames/nuevos/engine/internal/run"
 	"github.com/MarioJames/nuevos/engine/internal/store"
 	"github.com/MarioJames/nuevos/module"
+	"github.com/MarioJames/nuevos/platform/llm"
 	"github.com/MarioJames/nuevos/server"
 )
 
@@ -127,7 +127,7 @@ type modelOption struct {
 func (s *service) options(w http.ResponseWriter, _ *http.Request, who *server.Rights) {
 	models := []modelOption{}
 	for _, name := range slices.Sorted(maps.Keys(s.engine.Models)) {
-		m := modelOption{name, s.engine.Models[name].Images, s.engine.Models[name].Effort, run.ProtocolName(s.engine.Models[name].Protocol)}
+		m := modelOption{name, s.engine.Models[name].Images, s.engine.Models[name].Effort, s.engine.Models[name].Protocol.Wire()}
 		if name == s.engine.Default {
 			models = slices.Insert(models, 0, m)
 		} else {
@@ -263,7 +263,7 @@ func (s *service) validateExternal(ext *run.External) error {
 		if !ok {
 			return fmt.Errorf("external.model %q is not configured", ext.Model)
 		}
-		proto := run.ProtocolName(model.Protocol)
+		proto := model.Protocol.Wire()
 		needs := map[string]string{
 			module.ProgramClaudeCode: "anthropic",
 			module.ProgramCodex:      "responses",

@@ -8,8 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
 	"github.com/MarioJames/nuevos/module"
+	"github.com/MarioJames/nuevos/platform/llm"
 	"github.com/MarioJames/nuevos/server"
 )
 

@@ -8,20 +8,15 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
-	"github.com/MarioJames/nuevos/engine/internal/llm/anthropic"
-	"github.com/MarioJames/nuevos/engine/internal/llm/responses"
+	"github.com/MarioJames/nuevos/platform/llm"
+	// The wire formats register themselves; providers are compiled in by the program.
 	"github.com/MarioJames/nuevos/module"
 	"github.com/MarioJames/nuevos/platform/config"
+	_ "github.com/MarioJames/nuevos/platform/llm/anthropic"
+	_ "github.com/MarioJames/nuevos/platform/llm/responses"
 )
-
-var protocols = map[string]llm.Protocol{
-	"":                 llm.Chat{},
-	"openai-chat":      llm.Chat{},
-	"openai-responses": responses.Responses{},
-	"anthropic":        anthropic.Messages{},
-}
 
 // Runtime is the section "runs" with every reference resolved.
 type Runtime struct {
@@ -44,10 +39,12 @@ func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) 
 			ContextWindow   int64  `json:"context_window"`
 			CompactAt       int64  `json:"compact_at"`
 			MaxOutputTokens int64  `json:"max_output_tokens"`
-			Images          bool   `json:"images"`
+			Images          *bool  `json:"images"`
 			Effort          string `json:"effort"`
 			Thinking        string `json:"thinking"`
 			MaxConcurrent   int    `json:"max_concurrent"`
+			// Extra members for the body of every request to this model.
+			Extra map[string]json.RawMessage `json:"extra"`
 		} `json:"models"`
 	}
 	if err := config.Read(section, &file); err != nil {
@@ -65,9 +62,39 @@ func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) 
 	}
 	for name, m := range file.Models {
 		where := fmt.Sprintf("model %q", name)
-		protocol, ok := protocols[m.Protocol]
+		if m.Model == "" {
+			m.Model = name
+		}
+		// What the settings leave out comes from the card of the model.
+		card, known := llm.CardOf(m.Model)
+		if m.Protocol == "" {
+			if m.Protocol = card.Protocol; !known {
+				m.Protocol = "openai-chat"
+			}
+		}
+		if m.BaseURL == "" {
+			if m.BaseURL = card.BaseURL; !known {
+				check(where, fmt.Errorf("there is no model card for %q, so base_url is required", m.Model))
+			}
+		}
+		if m.ContextWindow == 0 {
+			m.ContextWindow = card.ContextWindow
+		}
+		if m.MaxOutputTokens == 0 {
+			m.MaxOutputTokens = card.MaxOutputTokens
+		}
+		if m.Images == nil {
+			m.Images = &card.Images
+		}
+		if m.Effort == "" {
+			m.Effort = card.Effort
+		}
+		if m.Thinking == "" {
+			m.Thinking = card.Thinking
+		}
+		protocol, ok := llm.Named(m.Protocol)
 		if !ok {
-			check(where, fmt.Errorf("unknown protocol %q", m.Protocol))
+			check(where, fmt.Errorf("unknown protocol %q; there are %s", m.Protocol, strings.Join(llm.Protocols(), ", ")))
 		}
 		if m.ContextWindow < 0 || m.MaxOutputTokens < 0 {
 			check(where, errors.New("context_window and max_output_tokens must not be negative"))
@@ -82,9 +109,7 @@ func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) 
 		if m.MaxConcurrent < 0 {
 			check(where, errors.New("max_concurrent must not be negative"))
 		}
-		switch m.Effort {
-		case "", "minimal", "low", "medium", "high", "xhigh", "max":
-		default:
+		if m.Effort != "" && !slices.Contains(llm.Efforts, m.Effort) {
 			check(where, fmt.Errorf("unknown effort %q", m.Effort))
 		}
 		switch m.Thinking {
@@ -92,20 +117,31 @@ func Load(ctx context.Context, section json.RawMessage, secrets module.Secrets) 
 		default:
 			check(where, fmt.Errorf("unknown thinking %q", m.Thinking))
 		}
-		if m.Thinking != "" && m.Protocol != "anthropic" {
-			check(where, errors.New("thinking is only for the anthropic protocol"))
-		}
 		key, err := config.Secret(ctx, secrets, m.APIKeySecret)
 		check(where, err)
-		check(where, config.HTTPURL(m.BaseURL))
-		if m.Model == "" {
-			m.Model = name
+		if m.BaseURL != "" {
+			check(where, config.HTTPURL(m.BaseURL))
 		}
-		out.Models[name] = llm.Model{
+		model := llm.Model{
 			Protocol: protocol, BaseURL: m.BaseURL, APIKey: key, Name: m.Model,
-			ContextWindow: m.ContextWindow, CompactAt: m.CompactAt, MaxOutputTokens: m.MaxOutputTokens, Images: m.Images,
+			ContextWindow: m.ContextWindow, CompactAt: m.CompactAt, MaxOutputTokens: m.MaxOutputTokens, Images: *m.Images,
 			Effort: m.Effort, Thinking: m.Thinking, MaxConcurrent: m.MaxConcurrent,
 		}
+		if !ok {
+			continue
+		}
+		check(where, protocol.Check(model))
+		if len(m.Extra) > 0 {
+			taken, err := llm.BodyKeys(model)
+			check(where, err)
+			for _, k := range slices.Sorted(maps.Keys(m.Extra)) {
+				if slices.Contains(taken, k) {
+					check(where, fmt.Errorf("extra: %q is written by the protocol itself", k))
+				}
+			}
+			model.Extra = llm.ExtraMembers(m.Extra)
+		}
+		out.Models[name] = model
 	}
 	if out.Default = file.DefaultModel; out.Default == "" && len(out.Models) > 0 {
 		out.Default = slices.Min(slices.Collect(maps.Keys(out.Models)))

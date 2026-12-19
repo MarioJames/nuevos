@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MarioJames/nuevos/engine/internal/llm"
+	"github.com/MarioJames/nuevos/platform/llm"
 )
 
 // useFastRetries shrinks every retry wait and restores the production values
