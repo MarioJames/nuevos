@@ -1,5 +1,5 @@
 {
-  "protocol": "openai-chat",
+  "protocol": "qwen",
   "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
   "models": [
     {"id": "qwen4-max", "released": "2026-11-16", "context_window": 1000000, "max_output_tokens": 262144, "images": true},

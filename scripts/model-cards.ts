@@ -4,9 +4,11 @@
 //   bun scripts/model-cards.ts <lobehub checkout> [--since YYYY-MM-DD]
 //
 // Only chat models released on or after --since are kept; the default is one
-// year before today. "protocol", "base_url" and the fields of a model that
-// this script does not write ("protocol", "base_url", "effort", "thinking")
-// are kept from the existing file, so what a provider package decided stays.
+// year before today. "protocol" and "base_url" of a file and the fields of a
+// model that this script does not write ("protocol", "base_url", "effort",
+// "thinking") are kept from the existing file, so what a provider package
+// decided stays. A new file starts with the wire format; its package then
+// names its own protocol.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -16,10 +18,12 @@ interface Provider {
   protocol: string; // for a new file
   baseURL: string; // for a new file
   keep?: RegExp; // ids to keep, all when missing
+  fresh?: Record<string, string>; // fields of a model that the file does not have yet
 }
 
 const providers: Provider[] = [
-  { baseURL: 'https://api.anthropic.com', dir: 'anthropic', from: 'anthropic.ts', protocol: 'anthropic' },
+  // Claude models before 5 do not think unless they are told to.
+  { baseURL: 'https://api.anthropic.com', dir: 'anthropic', fresh: { thinking: 'adaptive' }, from: 'anthropic.ts', protocol: 'claude' },
   { baseURL: 'https://api.openai.com/v1', dir: 'openai', from: 'openai/index.ts', protocol: 'openai-responses' },
   { baseURL: 'https://api.minimaxi.com/v1', dir: 'minimax', from: 'minimax.ts', protocol: 'openai-chat' },
   { baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1', dir: 'qwen', from: 'qwen/index.ts', keep: /^(qwen|qwq|qvq)/, protocol: 'openai-chat' },
@@ -71,14 +75,14 @@ for (const p of providers) {
     const id = m.config?.deploymentName ?? m.id;
     if (m.type !== 'chat' || !m.releasedAt || m.releasedAt < since! || !m.contextWindowTokens) continue;
     if ((p.keep && !p.keep.test(id)) || models.some((c) => c.id === id)) continue;
-    const kept = before.get(id) ?? {};
+    const kept = before.get(id) ?? p.fresh ?? {};
     models.push({
-      ...Object.fromEntries(Object.entries(kept).filter(([k]) => ['protocol', 'base_url', 'effort', 'thinking'].includes(k))),
       id,
       released: m.releasedAt,
       context_window: m.contextWindowTokens,
       max_output_tokens: m.maxOutput ?? 0,
       ...(m.abilities?.vision ? { images: true } : {}),
+      ...Object.fromEntries(['protocol', 'base_url', 'effort', 'thinking'].flatMap((k) => (k in kept ? [[k, kept[k]]] : []))),
     });
   }
   models.sort((a, b) => b.released.localeCompare(a.released) || a.id.localeCompare(b.id));

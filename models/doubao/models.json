@@ -1,5 +1,5 @@
 {
-  "protocol": "openai-chat",
+  "protocol": "doubao",
   "base_url": "https://ark.cn-beijing.volces.com/api/v3",
   "models": [
     {"id": "doubao-seed-2-1-pro-260628", "released": "2026-06-23", "context_window": 256000, "max_output_tokens": 128000, "images": true},

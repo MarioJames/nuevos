@@ -1,5 +1,5 @@
 {
-  "protocol": "openai-chat",
+  "protocol": "deepseek",
   "base_url": "https://api.deepseek.com/v1",
   "models": [
     {"id": "deepseek-flash", "released": "2026-09-10", "context_window": 1000000, "max_output_tokens": 393216, "images": true},

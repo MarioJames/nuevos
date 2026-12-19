@@ -1,5 +1,5 @@
 {
-  "protocol": "openai-chat",
+  "protocol": "kimi",
   "base_url": "https://api.moonshot.cn/v1",
   "models": [
     {"id": "kimi-k3.1-pro", "released": "2026-10-23", "context_window": 1048576, "max_output_tokens": 131072, "images": true},

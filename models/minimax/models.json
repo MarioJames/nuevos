@@ -1,5 +1,5 @@
 {
-  "protocol": "openai-chat",
+  "protocol": "minimax",
   "base_url": "https://api.minimaxi.com/v1",
   "models": [
     {"id": "MiniMax-M4", "released": "2026-12-03", "context_window": 1000000, "max_output_tokens": 262144, "images": true},
