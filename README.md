@@ -9,6 +9,8 @@ It is one program, `./cmd/nuevos`, containing the engine and the modules under
 search), `agents`, `chat`, `schedules` (start agents at set times), `web`,
 `sandbox`, `devices` (pair a person's computer) and `plugins` (see below). A
 module is on when the settings have a section with its name (`"knowledge": {...}`).
+The model layer is in `platform/llm`, and the providers that come with the
+program are under `models/` (see [docs/models.md](docs/models.md)).
 
 ## Requirements
 
@@ -30,7 +32,8 @@ export NUEVOS_SECRET_KEYS="k1:$(openssl rand -base64 32)"   # keep it: without i
 echo local-key | go run ./cmd/nuevos secret set platform api_key
 echo sk-...    | go run ./cmd/nuevos secret set runs openai
 
-# Minimal settings with one model.
+# Minimal settings with one model. A known model needs only its key; this one
+# has no card, so it names URL and model too (see docs/models.md).
 echo '{"runs": {"models": {"gpt": {"base_url": "https://api.openai.com/v1", "api_key_secret": "openai", "model": "gpt-4.1-mini"}}}}' |
   go run ./cmd/nuevos settings set -
 
@@ -89,7 +92,9 @@ The settings are in the database, one JSON section for the program
 (`platform`), one for the engine (`runs`) and one for each module that is on.
 A setting never holds a secret; a field ending in `_secret` (and
 `access.login.secret`) names a secret of the same section, which is stored
-encrypted with `NUEVOS_SECRET_KEYS`.
+encrypted with `NUEVOS_SECRET_KEYS`. A model under `runs.models` that is
+known needs only its key: its model card fills in the rest. See
+[docs/models.md](docs/models.md).
 
 ```sh
 nuevos settings get [section]          # print the settings
@@ -122,14 +127,16 @@ environment: `docker run --rm -i -e DATABASE_URL -e NUEVOS_SECRET_KEYS <image> s
 | `platform.url` | empty | Address under which people reach this deployment, such as `https://nuevos.example.com`, without a trailing slash. Plugin tokens are off until it is set; the token issuer is this address. |
 | `runs.default_model` | first by name | Model of a run that names none. |
 | `runs.small_model` | the default model | Model for titles and history summaries. Short requests to it are not runs: nothing is stored or counted. A history summary instead uses the run's own model when this is empty. |
-| `runs.models.<name>.protocol` | `openai-chat` | `openai-chat`, `openai-responses` or `anthropic`. |
-| `runs.models.<name>.base_url`, `api_key_secret` | required | Provider base URL; secret of `runs` holding its API key. |
-| `runs.models.<name>.model` | entry name | Provider model name. |
+| `runs.models.<name>.protocol` | `openai-chat` | A registered protocol name: `openai-chat`, `openai-responses`, `anthropic` or a provider's own name. An unknown one is refused with the list of names. |
+| `runs.models.<name>.base_url`, `api_key_secret` | `base_url`: required without a card; `api_key_secret`: required | Provider base URL; secret of `runs` holding its API key. |
+| `runs.models.<name>.model` | entry name | Provider model name; it also finds the model card. |
 | `runs.models.<name>.images` | `false` | The model understands pictures. |
 | `runs.models.<name>.context_window` | | Input limit in tokens. At 80% (or at `compact_at`) older messages are replaced by a summary; without it history is never shortened. |
 | `runs.models.<name>.compact_at` | 80% of `context_window` | Estimated prompt size in tokens above which older messages are replaced by a summary. For a model whose price rises above a prompt size, set this below that size. |
 | `runs.models.<name>.max_output_tokens` | | Output cap per model call (`anthropic`: 8192 when not set). |
 | `runs.models.<name>.max_concurrent` | `0` (no limit) | Requests in flight to this model in one server process; further model calls wait their turn. With several server processes the counts add up, so divide a provider limit by the number of processes. |
+| `runs.models.<name>.thinking` | | `adaptive` or `off`; the plain `openai-chat` and `openai-responses` formats refuse it. |
+| `runs.models.<name>.extra` | | Members added to every request body for this model, such as `{"enable_thinking": false}`. A member the protocol writes itself is refused. |
 | `runs.models.<name>.effort` | | How hard the model should think (`minimal`, `low`, `medium`, `high`, `xhigh` or `max`). A run request may name its own `effort`, which replaces this model's for that run only and is kept with the run, so another instance that takes the run over sends the same effort. |
 | `web.search.provider` | required | `searxng` (with `base_url`; the instance must allow the format `json`) or `tavily` (with `api_key_secret`). |
 | `sandbox.url`, `key_secret` | required | Address of an [Onlyboxes](https://github.com/coolfan1024/onlyboxes) console, and the secret of `sandbox` with its JIT signing key. Give its workers a network without a way out. |

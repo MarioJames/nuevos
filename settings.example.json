@@ -34,7 +34,10 @@
         "api_key_secret": "local",
         "model": "qwen3-32b",
         "context_window": 32768,
-        "max_output_tokens": 4096
+        "max_output_tokens": 4096,
+        "extra": {
+          "enable_thinking": false
+        }
       }
     }
   },
